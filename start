@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+printf '\n========================================\n             LIVEFX STARTUP\n========================================\n\n'
+
+fail() {
+  echo
+  echo "[ERROR] $1"
+  exit 1
+}
+
+command -v node >/dev/null 2>&1 || fail "Node.js 20+ is required. Install it from https://nodejs.org/ and run bash start again."
+command -v npm >/dev/null 2>&1 || fail "npm was not found. Reinstall Node.js with npm included."
+command -v file >/dev/null 2>&1 || fail "The macOS 'file' utility was not found."
+
+NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+(( NODE_MAJOR >= 20 )) || fail "Node.js 20+ is required. Detected $(node --version)."
+
+YAUZL_VERSION=""
+if [[ -d node_modules ]]; then
+  YAUZL_VERSION="$(node -e '
+    try {
+      const { createRequire } = require("node:module");
+      const electronInstall = require.resolve("electron/install.js");
+      const electronRequire = createRequire(electronInstall);
+      const extractZip = electronRequire.resolve("extract-zip");
+      const extractRequire = createRequire(extractZip);
+      process.stdout.write(extractRequire("yauzl/package.json").version);
+    } catch (_) {}
+  ' 2>/dev/null || true)"
+fi
+
+if [[ ! -d node_modules || ! -x node_modules/.bin/electron-vite || "$YAUZL_VERSION" != "3.3.1" ]]; then
+  echo '[INFO] Installing project dependencies with the Node 26 Electron extraction fix...'
+  npm install --ignore-scripts || fail "npm could not install dependencies. Check your internet connection and try bash start again."
+fi
+
+YAUZL_VERSION="$(node -e '
+  try {
+    const { createRequire } = require("node:module");
+    const electronInstall = require.resolve("electron/install.js");
+    const electronRequire = createRequire(electronInstall);
+    const extractZip = electronRequire.resolve("extract-zip");
+    const extractRequire = createRequire(extractZip);
+    process.stdout.write(extractRequire("yauzl/package.json").version);
+  } catch (error) { console.error(error.message); process.exit(1); }
+' 2>/dev/null || true)"
+[[ "$YAUZL_VERSION" == "3.3.1" ]] || fail "The Electron ZIP extraction fix was not installed (expected yauzl 3.3.1, found ${YAUZL_VERSION:-unknown}). Please extract this release into a new folder and run bash start again."
+echo "[INFO] Electron ZIP extractor dependency: yauzl $YAUZL_VERSION"
+
+# npm can skip dependency install scripts. Electron's postinstall is the step
+# that downloads its real macOS app binary. Rebuild invokes that lifecycle
+# through npm and prints the real installer output/errors.
+ELECTRON_PACKAGE="node_modules/electron"
+[[ -f "$ELECTRON_PACKAGE/package.json" ]] || fail "The Electron npm package is missing. Delete node_modules and run bash start again."
+
+ELECTRON_BIN=""
+if [[ -f "$ELECTRON_PACKAGE/path.txt" ]]; then
+  ELECTRON_BIN="$(node -e 'try { process.stdout.write(require("electron")); } catch (_) { process.exit(1); }' 2>/dev/null || true)"
+fi
+
+if [[ -z "$ELECTRON_BIN" || ! -x "$ELECTRON_BIN" ]]; then
+  echo '[INFO] Electron app binary is missing. Preparing the official macOS binary...'
+
+  # This environment variable intentionally disables Electron's binary
+  # download. It may be inherited from the user's shell or npm environment.
+  unset ELECTRON_SKIP_BINARY_DOWNLOAD
+  unset npm_config_electron_skip_binary_download
+  unset NPM_CONFIG_ELECTRON_SKIP_BINARY_DOWNLOAD
+
+  echo '[INFO] Running Electron post-install with binary downloads enabled...'
+  if ! npm_config_ignore_scripts=false npm rebuild electron --foreground-scripts --verbose; then
+    echo '[WARN] npm rebuild failed; trying Electron installer directly...'
+  fi
+
+  ELECTRON_BIN="$(node -e 'try { process.stdout.write(require("electron")); } catch (_) { process.exit(1); }' 2>/dev/null || true)"
+
+  # Some npm setups report a successful rebuild even when the postinstall
+  # didn't fetch the binary. Invoke the package's official installer directly.
+  if [[ -z "$ELECTRON_BIN" || ! -x "$ELECTRON_BIN" ]]; then
+    echo '[INFO] Binary still missing. Running Electron installer directly...'
+    if ! env -u ELECTRON_SKIP_BINARY_DOWNLOAD -u npm_config_electron_skip_binary_download \
+      node "$ELECTRON_PACKAGE/install.js"; then
+      fail "Electron's installer failed. Review the download error above, check your internet connection, and run bash start again."
+    fi
+    ELECTRON_BIN="$(node -e 'try { process.stdout.write(require("electron")); } catch (_) { process.exit(1); }' 2>/dev/null || true)"
+  fi
+fi
+
+if [[ -z "$ELECTRON_BIN" || ! -x "$ELECTRON_BIN" ]]; then
+  echo "[DIAGNOSTIC] ELECTRON_SKIP_BINARY_DOWNLOAD=${ELECTRON_SKIP_BINARY_DOWNLOAD-<unset>}"
+  echo "[DIAGNOSTIC] Electron package contents:"
+  ls -la "$ELECTRON_PACKAGE" || true
+  echo "[DIAGNOSTIC] Electron dist directory:"
+  ls -la "$ELECTRON_PACKAGE/dist" 2>&1 || true
+  echo "[DIAGNOSTIC] Electron path.txt:"
+  cat "$ELECTRON_PACKAGE/path.txt" 2>&1 || true
+  fail "Electron's installer completed but did not create a runnable macOS binary. The diagnostics above will help identify why."
+fi
+
+echo "[INFO] Verifying Electron binary..."
+ELECTRON_FILE_TYPE="$(file "$ELECTRON_BIN" 2>&1 || true)"
+printf '       %s\n' "$ELECTRON_FILE_TYPE"
+if ! "$ELECTRON_BIN" --version; then
+  fail "The Electron binary exists but macOS could not execute it. The output above contains the specific system error."
+fi
+
+# Verify esbuild's native helper. Repair only this package if needed.
+if ! node -e 'require("esbuild").transformSync("const livefx = true")' >/dev/null 2>&1; then
+  echo '[INFO] Preparing esbuild...'
+  npm_config_ignore_scripts=false npm rebuild esbuild --foreground-scripts || fail "Could not prepare esbuild. Check the error above and run bash start again."
+  node -e 'require("esbuild").transformSync("const livefx = true")' >/dev/null 2>&1 || fail "esbuild is still unavailable after repair."
+fi
+
+# Build the optional native macOS microphone detection helper. The rest of LiveFX can still
+# start when Xcode Command Line Tools are absent; voice commands then show a
+# clear setup message instead of pretending browser speech recognition works.
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  if ! bash scripts/build-native-microphone-helper.sh; then
+    echo "[WARN] Microphone pattern detection is unavailable in this session. LiveFX will continue; manual effect buttons remain available."
+  fi
+fi
+
+APP_SUPPORT_DIR="$HOME/Library/Application Support/LiveFX"
+mkdir -p "$APP_SUPPORT_DIR"
+TOKEN_FILE="$APP_SUPPORT_DIR/shutdown.token"
+TOKEN="$(openssl rand -hex 32)"
+printf '%s' "$TOKEN" > "$TOKEN_FILE"
+chmod 600 "$TOKEN_FILE"
+export LIVEFX_SHUTDOWN_TOKEN="$TOKEN"
+export LIVEFX_SHUTDOWN_PORT=47831
+
+printf '\n[INFO] Starting LiveFX...\n'
+printf '[INFO] Both windows will open.\n'
+printf '[INFO] TikTok stays disconnected until you click Connect.\n'
+printf '[INFO] Keep this Terminal window open while LiveFX runs.\n\n'
+
+trap 'unset LIVEFX_SHUTDOWN_TOKEN' EXIT
+npm run dev

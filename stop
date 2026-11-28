@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -u
+TOKEN_FILE="$HOME/Library/Application Support/LiveFX/shutdown.token"
+if [[ ! -f "$TOKEN_FILE" ]]; then echo '[INFO] LiveFX token not found. It may already be stopped.'; exit 0; fi
+TOKEN="$(cat "$TOKEN_FILE" 2>/dev/null || true)"
+if [[ -z "$TOKEN" ]]; then echo '[INFO] Empty token. LiveFX may already be stopped.'; rm -f "$TOKEN_FILE"; exit 0; fi
+HTTP_CODE="$(curl --silent --output /tmp/livefx-stop-response.txt --write-out '%{http_code}' --max-time 5 --request POST --header "Authorization: Bearer $TOKEN" http://127.0.0.1:47831/shutdown 2>/dev/null || true)"
+case "$HTTP_CODE" in
+  202) cat /tmp/livefx-stop-response.txt; echo '[INFO] Graceful shutdown requested.'; rm -f "$TOKEN_FILE" /tmp/livefx-stop-response.txt ;;
+  401) echo '[ERROR] Shutdown token rejected. Restart with: bash start'; rm -f /tmp/livefx-stop-response.txt; exit 1 ;;
+  *) echo '[INFO] LiveFX did not respond. It may already be stopped.'; rm -f "$TOKEN_FILE" /tmp/livefx-stop-response.txt ;;
+esac
