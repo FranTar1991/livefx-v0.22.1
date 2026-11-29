@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { CameraDeviceInfo, DetectionRuleSummary, DetectionSettings, EffectDefinition, LiveEvent, TikTokStatus, SpeechSettings, SpeechVoiceInfo, MicrophoneDetectionState, AudioDetectionRecognized } from "../shared/contracts";
+import type { CameraDeviceInfo, DetectionRuleSummary, DetectionSettings, EffectDefinition, GenkidamaSettings, GenkidamaState, LiveEvent, SaiyanHairCalibration, TikTokStatus, SpeechSettings, SpeechVoiceInfo, MicrophoneDetectionState, AudioDetectionRecognized } from "../shared/contracts";
 import { EffectAudioEngine } from "./services/effect-audio-engine";
 import "./styles.css";
 
@@ -29,6 +29,11 @@ function ControlPanel() {
   const [detectionSettings, setDetectionSettings] = useState<DetectionSettings>({ voice: false, facial: false, gesture: false });
   const [detectionRules, setDetectionRules] = useState<DetectionRuleSummary[]>([]);
   const [detectionSettingsMessage, setDetectionSettingsMessage] = useState("Camera detections are off.");
+  const [hairCalibration, setHairCalibration] = useState<SaiyanHairCalibration>({ scale: 1.0, offsetX: 0, offsetY: 0, depth: 0, rotationDeg: 0 });
+  const [genkidamaSettings, setGenkidamaSettings] = useState<GenkidamaSettings>({ requiredComments: 10, attackVideoPath: null });
+  const [genkidamaState, setGenkidamaState] = useState<GenkidamaState>("IDLE");
+  const [genkidamaTestStreamActive, setGenkidamaTestStreamActive] = useState(false);
+  const superSaiyanActiveRef = useRef(false);
   const effectAudioRef = useRef<EffectAudioEngine | null>(null);
 
   useEffect(() => {
@@ -50,6 +55,24 @@ function ControlPanel() {
     });
     window.livefx.getDetectionSettings().then(settings => setDetectionSettings(settings)).catch(error => console.warn("[LiveFX] Could not read detection settings:", error));
     window.livefx.listDetectionRules().then(setDetectionRules).catch(error => console.warn("[LiveFX] Could not read detection rules:", error));
+    window.livefx.getHairCalibration().then(setHairCalibration).catch(() => undefined);
+    const unsubscribeHairCalibration = window.livefx.onHairCalibrationChanged(setHairCalibration);
+    window.livefx.getGenkidamaSettings().then(loaded => {
+      setGenkidamaSettings(loaded);
+      effectAudioRef.current?.setAuraVolume(loaded.auraVolume ?? 0.03);
+    }).catch(() => undefined);
+    const unsubscribeGenkidamaSettings = window.livefx.onGenkidamaSettingsChanged(updated => {
+      setGenkidamaSettings(updated);
+      effectAudioRef.current?.setAuraVolume(updated.auraVolume ?? 0.03);
+    });
+    const unsubscribeGenkidamaState = window.livefx.onGenkidamaStateChanged(setGenkidamaState);
+    const unsubscribeSaiyanAudioSuppressed = window.livefx.onSaiyanAudioSuppressed(suppressed => {
+      if (suppressed) {
+        effectAudioRef.current?.pauseSaiyanAura();
+      } else if (superSaiyanActiveRef.current) {
+        effectAudioRef.current?.resumeSaiyanAura();
+      }
+    });
     const unsubscribeDetectionSettings = window.livefx.onDetectionSettingsChanged(settings => setDetectionSettings(settings));
     window.livefx.getCameraDevices().then(devices => {
       setCameraDevices(devices);
@@ -71,11 +94,27 @@ function ControlPanel() {
       effectDefinitionsRef.current = new Map(definitions.map(definition => [definition.id, definition]));
       setEffects(definitions);
     });
+    const unsubscribeEffectsChanged = window.livefx.onEffectsChanged(definitions => {
+      effectDefinitionsRef.current = new Map(definitions.map(definition => [definition.id, definition]));
+      setEffects(definitions);
+    });
     const unsubscribe = window.livefx.onLiveEvent(event => {
       setEvents(previous => [event, ...previous].slice(0, 80));
       if (event.type === "effect.triggered") {
+        if (event.effectId === "super-saiyan") superSaiyanActiveRef.current = true;
         const definition = effectDefinitionsRef.current.get(event.effectId);
-        if (definition) effectAudioRef.current?.play(definition.audioCue);
+        if (definition) {
+          const playMusic = event.effectId === "super-saiyan"
+            ? (event.ruleId === "voice.sustained-yell" || event.ruleId === "gesture.arms-crossed")
+            : true;
+          if (playMusic) effectAudioRef.current?.play(definition.audioCue, { playMusic: true });
+        }
+      }
+      if (event.type === "effect.stopped") {
+        if (event.effectId === "super-saiyan") {
+          superSaiyanActiveRef.current = false;
+          effectAudioRef.current?.stop("super-saiyan");
+        }
       }
       if (event.type === "gesture.heart.detected") effectAudioRef.current?.play("heart");
     });
@@ -88,18 +127,40 @@ function ControlPanel() {
       unsubscribeMicrophoneDetectionState();
       unsubscribeAudioDetectionRecognized();
       unsubscribeDetectionSettings();
+      unsubscribeHairCalibration();
+      unsubscribeGenkidamaSettings();
+      unsubscribeGenkidamaState();
+      unsubscribeSaiyanAudioSuppressed();
+      unsubscribeEffectsChanged();
       effectAudioRef.current?.dispose();
       effectAudioRef.current = null;
     };
   }, []);
 
+  useEffect(() => {
+    if (!genkidamaTestStreamActive) return;
+    if (genkidamaState === "READY_TO_THROW" || genkidamaState === "ATTACK_RELEASED") {
+      setGenkidamaTestStreamActive(false);
+      return;
+    }
+    if (genkidamaState !== "COLLECTING_ENERGY") return;
+
+    const timer = window.setInterval(() => {
+      void simulateComment();
+    }, 420);
+    return () => window.clearInterval(timer);
+  }, [genkidamaTestStreamActive, genkidamaState]);
+
   async function startSession() {
     effectAudioRef.current ??= new EffectAudioEngine();
+    effectAudioRef.current.setAuraVolume(genkidamaSettings.auraVolume ?? 0.03);
     effectAudioRef.current.unlock();
     const result = await window.livefx.startSession();
     setSessionStatus(result.status); setSessionMessage(result.message);
   }
   async function stopSession() {
+    superSaiyanActiveRef.current = false;
+    effectAudioRef.current?.stop();
     await window.livefx.stopMicrophoneDetection();
     setMicrophoneDetectionEnabled(false);
     setMicrophoneDetectionState({ kind: "off", active: false, message: "Microphone detection stopped with the LiveFX session." });
@@ -145,6 +206,7 @@ function ControlPanel() {
     // Unlock each effect cue from the explicit user gesture. The native helper
     // owns mic capture; this renderer only receives recognized command events.
     effectAudioRef.current ??= new EffectAudioEngine();
+    effectAudioRef.current.setAuraVolume(genkidamaSettings.auraVolume ?? 0.03);
     effectAudioRef.current.unlock();
     setMicrophoneDetectionEnabled(true);
     setMicrophoneDetectionState({ kind: "starting", active: true, message: "Starting microphone acoustic-pattern detection…" });
@@ -228,6 +290,7 @@ function ControlPanel() {
     // Trigger the sound immediately in the click gesture; IPC is independent.
     if (definition) {
       effectAudioRef.current ??= new EffectAudioEngine();
+      effectAudioRef.current.setAuraVolume(genkidamaSettings.auraVolume ?? 0.03);
       effectAudioRef.current.unlock();
     }
     try {
@@ -256,13 +319,16 @@ function ControlPanel() {
 
   async function simulateComment() {
     const comments = [
-      { username: "Valeria_23", comment: "¡Saludos desde Costa Rica! Qué buen stream" },
-      { username: "MateoGT", comment: "Pon el modo demonio por favor" },
-      { username: "SofiaReyes", comment: "¡Vamos con todo hoy!" },
-      { username: "DiegoNica", comment: "Me encanta ese efecto en vivo" }
+      { username: "Valeria_23", comment: "¡Saludos desde Costa Rica! Qué buen stream", color: "#ec4899" },
+      { username: "MateoGT", comment: "Pon el modo demonio por favor", color: "#7c3aed" },
+      { username: "SofiaReyes", comment: "¡Vamos con todo hoy!", color: "#06b6d4" },
+      { username: "DiegoNica", comment: "Me encanta ese efecto en vivo", color: "#f59e0b" }
     ];
     const pick = comments[Math.floor(Math.random() * comments.length)];
-    await window.livefx.simulateEvent({ type: "comment.received", username: pick.username, comment: pick.comment, at: Date.now() });
+    const initial = pick.username.slice(0, 1).toUpperCase();
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="64" fill="${pick.color}"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#ffffff" font-family="Arial,sans-serif" font-size="60" font-weight="700">${initial}</text></svg>`;
+    const avatarUrl = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+    await window.livefx.simulateEvent({ type: "comment.received", username: pick.username, comment: pick.comment, avatarUrl, at: Date.now() });
   }
 
   async function demoEvents() {
@@ -283,6 +349,12 @@ function ControlPanel() {
       case "gesture.heart.detected": return "Hand-heart gesture detected";
       case "system.message": return event.message;
     }
+  }
+
+  function updateHairCalibration(patch: Partial<SaiyanHairCalibration>) {
+    const next = { ...hairCalibration, ...patch };
+    setHairCalibration(next);
+    void window.livefx.setHairCalibration(next).then(setHairCalibration).catch(() => undefined);
   }
 
   return <main className="dashboard">
@@ -392,19 +464,24 @@ function ControlPanel() {
           <div className="detection-three-col">
             <div className="detection-method-card">
               <div className="detection-method-header"><strong>Voice (Mic)</strong><span className={`speech-status ${microphoneDetectionEnabled && microphoneDetectionState.active ? "enabled" : "disabled"}`}>{microphoneDetectionEnabled && microphoneDetectionState.active ? "ON" : "OFF"}</span></div>
-              <label className="speech-toggle"><input type="checkbox" checked={microphoneDetectionEnabled} onChange={event => void updateMicrophoneDetection(event.currentTarget.checked)} disabled={sessionStatus !== "running" && !microphoneDetectionEnabled} /><span><strong>Enable voice</strong><small>Yell, evil laugh, clap</small></span></label>
-              <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "voice").map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{rule.durationMs ? `${(rule.durationMs / 1000).toFixed(1)}s` : "Until Victory Sign"}</small></div>)}</div>
+              <label className="speech-toggle"><input type="checkbox" checked={microphoneDetectionEnabled} onChange={event => void updateMicrophoneDetection(event.currentTarget.checked)} disabled={sessionStatus !== "running" && !microphoneDetectionEnabled} /><span><strong>Enable voice</strong><small>Clap detection</small></span></label>
+              <div className="detection-subcategory">Plays for a few seconds</div>
+              <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "voice").map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{rule.description} · {rule.durationMs ? `${(rule.durationMs / 1000).toFixed(1)}s` : "Indefinite · Victory stops"}</small></div>)}</div>
               <p className={`voice-command-message ${microphoneDetectionState.kind === "error" || microphoneDetectionState.kind === "unsupported" ? "error" : ""}`}>{lastAudioDetection !== "None yet" ? `Last: ${lastAudioDetection}` : microphoneDetectionState.message}</p>
             </div>
             <div className="detection-method-card">
-              <div className="detection-method-header"><strong>Facial</strong><span className={`speech-status ${detectionSettings.facial ? "enabled" : "disabled"}`}>{detectionSettings.facial ? "ON" : "OFF"}</span></div>
+              <div className="detection-method-header"><strong>Facial (Camera)</strong><span className={`speech-status ${detectionSettings.facial ? "enabled" : "disabled"}`}>{detectionSettings.facial ? "ON" : "OFF"}</span></div>
               <label className="speech-toggle"><input type="checkbox" checked={detectionSettings.facial} disabled={sessionStatus !== "running"} onChange={event => void updateCameraDetection("facial", event.currentTarget.checked)} /><span><strong>Enable facial</strong><small>Smile &amp; frown</small></span></label>
+              <div className="detection-subcategory">Plays for a few seconds</div>
               <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "facial").map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{(rule.durationMs! / 1000).toFixed(1)}s</small></div>)}</div>
             </div>
             <div className="detection-method-card">
-              <div className="detection-method-header"><strong>Gesture</strong><span className={`speech-status ${detectionSettings.gesture ? "enabled" : "disabled"}`}>{detectionSettings.gesture ? "ON" : "OFF"}</span></div>
-              <label className="speech-toggle"><input type="checkbox" checked={detectionSettings.gesture} disabled={sessionStatus !== "running"} onChange={event => void updateCameraDetection("gesture", event.currentTarget.checked)} /><span><strong>Enable gesture</strong><small>Thumbs up &amp; Victory stop</small></span></label>
-              <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "gesture").map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{rule.durationMs ? `${(rule.durationMs / 1000).toFixed(1)}s` : "Stops voice effects"}</small></div>)}</div>
+              <div className="detection-method-header"><strong>Gesture (Camera)</strong><span className={`speech-status ${detectionSettings.gesture ? "enabled" : "disabled"}`}>{detectionSettings.gesture ? "ON" : "OFF"}</span></div>
+              <label className="speech-toggle"><input type="checkbox" checked={detectionSettings.gesture} disabled={sessionStatus !== "running"} onChange={event => void updateCameraDetection("gesture", event.currentTarget.checked)} /><span><strong>Enable gesture</strong><small>Arms crossed, hand over mouth, thumbs &amp; Victory stop</small></span></label>
+              <div className="detection-subcategory">Plays indefinitely · Victory Sign stops</div>
+              <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "gesture" && rule.category === "start-effects" && rule.durationMs === null).map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{rule.description}</small></div>)}</div>
+              <div className="detection-subcategory">Start / Stop Temporary</div>
+              <div className="detection-rule-list">{detectionRules.filter(rule => rule.method === "gesture" && (rule.durationMs !== null)).map(rule => <div key={rule.id}><strong>{rule.name}</strong><small>{rule.durationMs ? `${(rule.durationMs / 1000).toFixed(1)}s` : "Stops indefinite effects"}</small></div>)}</div>
             </div>
           </div>
           <p className="voice-command-message">{detectionSettingsMessage}</p>
@@ -427,7 +504,149 @@ function ControlPanel() {
 
         <section className="panel">
           <div className="section-heading"><div><div className="eyebrow">MANUAL TRIGGERS</div><h2>Effects library</h2></div><span className="count">{effects.length} effects</span></div>
-          <div className="effect-grid">{effects.map(effect => <button className="effect-button" key={effect.id} onClick={() => void triggerEffect(effect.id)}><strong>{effect.name}</strong><small>{effect.description}</small><span>Trigger ↗</span></button>)}</div>
+          <div className="effect-grid">{effects.map(effect => (
+            <div className="effect-button" key={effect.id} style={{ opacity: effect.enabled ? 1 : 0.55 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <strong>{effect.name}</strong>
+                <label className="speech-toggle" style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={effect.enabled}
+                    onChange={e => void window.livefx.setEffectEnabled(effect.id, e.currentTarget.checked)}
+                  />
+                  <span>{effect.enabled ? "ON" : "OFF"}</span>
+                </label>
+              </div>
+              <small>{effect.description}</small>
+              <button
+                className="tiny"
+                disabled={!effect.enabled}
+                onClick={() => void triggerEffect(effect.id)}
+              >
+                Trigger ↗
+              </button>
+            </div>
+          ))}</div>
+          <div className="hair-calibration">
+            <div className="hair-calibration-head">
+              <div><strong>Super Saiyan Hair Calibration</strong><small>Adjust live on your webcam preview; saved automatically.</small></div>
+              <button className="tiny" onClick={() => updateHairCalibration({ scale: 1.0, offsetX: 0, offsetY: 0, depth: 0, rotationDeg: 0 })}>Reset</button>
+            </div>
+            <div className="hair-calibration-grid">
+              <label className="speech-field"><span>Scale <b>{Math.round(hairCalibration.scale * 100)}%</b></span>
+                <input type="range" min="0.6" max="1.6" step="0.02" value={hairCalibration.scale} onChange={e => updateHairCalibration({ scale: Number(e.currentTarget.value) })} />
+              </label>
+              <label className="speech-field"><span>Vertical <b>{Math.round(hairCalibration.offsetY * 100)}%</b></span>
+                <input type="range" min="-0.5" max="0.5" step="0.01" value={hairCalibration.offsetY} onChange={e => updateHairCalibration({ offsetY: Number(e.currentTarget.value) })} />
+              </label>
+              <label className="speech-field"><span>Horizontal <b>{Math.round(hairCalibration.offsetX * 100)}%</b></span>
+                <input type="range" min="-0.5" max="0.5" step="0.01" value={hairCalibration.offsetX} onChange={e => updateHairCalibration({ offsetX: Number(e.currentTarget.value) })} />
+              </label>
+              <label className="speech-field"><span>Depth <b>{Math.round(hairCalibration.depth * 100)}%</b></span>
+                <input type="range" min="-0.4" max="0.4" step="0.02" value={hairCalibration.depth} onChange={e => updateHairCalibration({ depth: Number(e.currentTarget.value) })} />
+              </label>
+              <label className="speech-field"><span>Rotation <b>{hairCalibration.rotationDeg.toFixed(0)}°</b></span>
+                <input type="range" min="-30" max="30" step="1" value={hairCalibration.rotationDeg} onChange={e => updateHairCalibration({ rotationDeg: Number(e.currentTarget.value) })} />
+              </label>
+            </div>
+          </div>
+          <div className="hair-calibration">
+            <div className="hair-calibration-head">
+              <div><strong>Genkidama Settings</strong><small>Raise both hands in Super Saiyan mode to gather comment energy.</small></div>
+              <button className="tiny" onClick={() => void window.livefx.chooseGenkidamaVideo().then(setGenkidamaSettings)}>Choose Attack Video…</button>
+            </div>
+            <div className="hair-calibration-grid">
+              <label className="speech-field"><span>Required comments <b>{genkidamaSettings.requiredComments}</b></span>
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  step={1}
+                  value={genkidamaSettings.requiredComments}
+                  onChange={e => {
+                    const value = Math.max(1, Math.min(1000, Math.round(Number(e.currentTarget.value) || 1)));
+                    const next = { ...genkidamaSettings, requiredComments: value };
+                    setGenkidamaSettings(next);
+                    void window.livefx.setGenkidamaSettings(next).then(setGenkidamaSettings);
+                  }}
+                />
+              </label>
+              <div className="speech-field">
+                <span>Attack video</span>
+                <small>{genkidamaSettings.attackVideoPath ? genkidamaSettings.attackVideoPath.split("/").pop() : "Default: goku.mp4 (bundled)"}</small>
+              </div>
+              <label className="speech-field"><span>Genkidama text</span>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={genkidamaSettings.collectingLabel ?? "Coleccionando energia"}
+                  onChange={e => {
+                    const next = { ...genkidamaSettings, collectingLabel: e.currentTarget.value };
+                    setGenkidamaSettings(next);
+                    void window.livefx.setGenkidamaSettings(next);
+                  }}
+                />
+              </label>
+              <label className="speech-field"><span>Aura sound <b>{Math.round((genkidamaSettings.auraVolume ?? 0.03) * 100)}%</b></span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={genkidamaSettings.auraVolume ?? 0.03}
+                  onChange={e => {
+                    const auraVolume = Number(e.currentTarget.value);
+                    const next = { ...genkidamaSettings, auraVolume };
+                    setGenkidamaSettings(next);
+                    effectAudioRef.current?.setAuraVolume(auraVolume);
+                    void window.livefx.setGenkidamaSettings(next).then(setGenkidamaSettings);
+                  }}
+                />
+              </label>
+              <label className="speech-field"><span>Genkidama sound <b>{Math.round((genkidamaSettings.genkidamaVolume ?? 0.06) * 100)}%</b></span>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={genkidamaSettings.genkidamaVolume ?? 0.06}
+                  onChange={e => {
+                    const genkidamaVolume = Number(e.currentTarget.value);
+                    const next = { ...genkidamaSettings, genkidamaVolume };
+                    setGenkidamaSettings(next);
+                    void window.livefx.setGenkidamaSettings(next).then(setGenkidamaSettings);
+                  }}
+                />
+              </label>
+              <div className="speech-field">
+                <span>Comment energy test</span>
+                <button
+                  className={genkidamaTestStreamActive ? "primary" : "secondary"}
+                  onClick={() => setGenkidamaTestStreamActive(prev => !prev)}
+                >
+                  {genkidamaTestStreamActive
+                    ? genkidamaState === "COLLECTING_ENERGY"
+                      ? "Stop Comment Stream"
+                      : "Waiting for Energy Ball… (Cancel)"
+                    : "Test Genkidama Comments"}
+                </button>
+              </div>
+              <div className="speech-field">
+                <span>Goal &amp; sound test</span>
+                <button
+                  className="secondary"
+                  disabled={genkidamaState !== "COLLECTING_ENERGY"}
+                  onClick={() => {
+                    for (let i = 0; i < genkidamaSettings.requiredComments; i += 1) {
+                      void simulateComment();
+                    }
+                  }}
+                >
+                  {genkidamaState === "COLLECTING_ENERGY" ? "Fill Genkidama Now" : "Raise arms to test goal"}
+                </button>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
     </div>

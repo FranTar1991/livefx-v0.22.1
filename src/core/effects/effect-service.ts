@@ -1,4 +1,4 @@
-import type { EffectId, LiveEvent } from "../../shared/contracts";
+import type { DetectionRuleId, EffectId, LiveEvent } from "../../shared/contracts";
 import type { EventBus } from "../../shared/event-bus";
 import { EffectRegistry } from "./effect-registry";
 
@@ -12,7 +12,7 @@ export class EffectService {
     private readonly events: EventBus<LiveEvent>
   ) {}
 
-  trigger(id: EffectId, durationOverride?: number | null): { ok: true; triggerId: string } {
+  trigger(id: EffectId, durationOverride?: number | null, ruleId?: DetectionRuleId): { ok: true; triggerId: string } {
     const definition = this.registry.get(id);
     if (!definition || !definition.enabled) throw new Error(`Effect is unavailable: ${id}`);
 
@@ -24,17 +24,35 @@ export class EffectService {
     const at = Date.now();
     const triggerId = `${at}-${++this.sequence}`;
     if (effectiveDuration === null) {
-      // Restarting the same indefinite effect replaces its previous instance.
+      // Starting or switching to an indefinite transformation replaces any active indefinite transformation.
       for (const [activeTriggerId, active] of this.indefiniteEffects) {
-        if (active.effectId === id) {
-          this.indefiniteEffects.delete(activeTriggerId);
-          this.events.emit({ type: "effect.stopped", effectId: id, triggerId: activeTriggerId, reason: "replaced", at });
-        }
+        this.indefiniteEffects.delete(activeTriggerId);
+        this.events.emit({
+          type: "effect.stopped",
+          effectId: active.effectId,
+          triggerId: activeTriggerId,
+          reason: active.effectId === id ? "replaced" : "switched",
+          at
+        });
       }
       this.indefiniteEffects.set(triggerId, { effectId: id, triggerId });
     }
-    this.events.emit({ type: "effect.triggered", effectId: id, triggerId, durationMs: effectiveDuration, at });
+    this.events.emit({
+      type: "effect.triggered",
+      effectId: id,
+      triggerId,
+      durationMs: effectiveDuration,
+      ...(ruleId ? { ruleId } : {}),
+      at
+    });
     return { ok: true, triggerId };
+  }
+
+  hasActiveEffect(id: EffectId): boolean {
+    for (const active of this.indefiniteEffects.values()) {
+      if (active.effectId === id) return true;
+    }
+    return false;
   }
 
   stopAllIndefiniteEffects(reason = "gesture-stop"): number {
@@ -56,6 +74,10 @@ export class EffectService {
       stopped += 1;
     }
     return stopped;
+  }
+
+  isEffectEnabled(id: EffectId): boolean {
+    return Boolean(this.registry.get(id)?.enabled);
   }
 
   activeIndefiniteCount(): number { return this.indefiniteEffects.size; }

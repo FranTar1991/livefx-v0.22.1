@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import AVFoundation
 import Darwin
 
@@ -11,17 +12,29 @@ final class MicrophonePatternEngine {
     private var lastAudioFeatureEmissionAt: TimeInterval = 0
 
     func begin() {
-        emit(["type": "state", "state": "starting", "message": "Requesting microphone permission…"])
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-            guard let self else { return }
-            DispatchQueue.main.async {
-                guard !self.isStopping else { return }
-                guard granted else {
-                    self.fail("Microphone access was denied. Allow LiveFX Microphone Detection under System Settings → Privacy & Security → Microphone.")
-                    return
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
+            emit(["type": "state", "state": "starting", "message": "Microphone authorized. Starting audio input…"])
+            configureAndStartAudioInput()
+        case .notDetermined:
+            emit(["type": "state", "state": "starting", "message": "Requesting microphone permission…"])
+            NSApp.activate(ignoringOtherApps: true)
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    guard !self.isStopping else { return }
+                    guard granted else {
+                        self.fail("Microphone access was denied. Allow Terminal / LiveFX in System Settings → Privacy & Security → Microphone.")
+                        return
+                    }
+                    self.configureAndStartAudioInput()
                 }
-                self.configureAndStartAudioInput()
             }
+        case .denied, .restricted:
+            fail("Microphone permission is denied. Enable Terminal / Electron / LiveFX in System Settings → Privacy & Security → Microphone, then toggle Voice again.")
+        @unknown default:
+            fail("Unknown microphone permission state.")
         }
     }
 
@@ -119,6 +132,8 @@ final class MicrophonePatternEngine {
     }
 }
 
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
 let engine = MicrophonePatternEngine()
 signal(SIGTERM, SIG_IGN)
 signal(SIGINT, SIG_IGN)
@@ -129,4 +144,4 @@ interruptSource.setEventHandler { engine.stop(); exit(0) }
 terminateSource.resume()
 interruptSource.resume()
 engine.begin()
-RunLoop.main.run()
+app.run()

@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState, type CSSProperties } from "react";
 import { createRoot } from "react-dom/client";
-import type { DetectionSettings, EffectDefinition, LiveEvent } from "../shared/contracts";
+import type { DetectionSettings, EffectDefinition, GenkidamaSettings, LiveEvent, SaiyanHairCalibration } from "../shared/contracts";
 import { getDetectionRulesFor } from "../shared/detection-config";
-import { DemonFaceOverlay, mapDemonFeature } from "./components/demon-face-overlay";
+import { DemonFaceOverlay, mapDemonFeature } from "../effects/demon-transformation/demon-face-overlay";
+import { SaiyanFaceOverlay } from "../effects/super-saiyan/saiyan-face-overlay";
+import { SaiyanAuraOverlay } from "../effects/super-saiyan/saiyan-aura-overlay";
+import { GenkidamaOverlay, type GenkidamaEnergyContribution } from "../effects/super-saiyan/genkidama-overlay";
 import { EffectOverlay } from "./components/effect-overlay";
 import { FacialReactionOverlay } from "./components/facial-reaction-overlay";
 import { HeadViewerOverlay, type HeadViewerInfo } from "./components/head-viewer-overlay";
 import { startDemonFaceTracking, type DemonFacePose, type DemonTrackingStatus } from "./services/demon-face-tracker";
-import { startHandGestureTracking, type HeartGesturePosition, type HandTrackingStatus } from "./services/hand-gesture-tracker";
-import { startHellSceneRenderer, type HellSceneStatus } from "./services/hell-scene-renderer";
+import { startHandGestureTracking, type HeartGesturePosition, type HandTrackingStatus, type GenkidamaHandsPose } from "./services/hand-gesture-tracker";
 import { enumerateCameraDevices, openCameraStream, requestStandardWideAngle, watchCameraDeviceChanges } from "./services/camera-device-service";
 import { CommentSpeechService } from "../modules/speech/comment-speech-service";
 import "./styles.css";
@@ -54,10 +56,11 @@ function EffectsOutput() {
   const [trackingStatus, setTrackingStatus] = useState<HandTrackingStatus>("loading");
   const [trackingMessage, setTrackingMessage] = useState("Waiting for camera…");
   const [demonPose, setDemonPose] = useState<DemonFacePose | null>(null);
+  const demonPoseRef = useRef<DemonFacePose | null>(null);
+  demonPoseRef.current = demonPose;
   const [demonTrackingStatus, setDemonTrackingStatus] = useState<DemonTrackingStatus>("loading");
   const [demonTrackingMessage, setDemonTrackingMessage] = useState("");
-  const [hellSceneStatus, setHellSceneStatus] = useState<HellSceneStatus>("loading");
-  const [hellSceneMessage, setHellSceneMessage] = useState("");
+  const [hairCalibration, setHairCalibration] = useState<SaiyanHairCalibration>({ scale: 1.0, offsetX: 0, offsetY: 0, depth: 0, rotationDeg: 0 });
   const [cameraState, setCameraState] = useState<CameraState>("idle");
   const [cameraError, setCameraError] = useState("");
   const [cameraZoom, setCameraZoom] = useState(1.0);
@@ -65,7 +68,6 @@ function EffectsOutput() {
   const [cameraWideAngleApplied, setCameraWideAngleApplied] = useState(false);
   const [cameraFrameOrientation, setCameraFrameOrientation] = useState<"portrait" | "landscape" | "unknown">("unknown");
   const videoRef = useRef<HTMLVideoElement>(null);
-  const hellSceneCanvasRef = useRef<HTMLCanvasElement>(null);
   const cameraZoomRef = useRef(cameraZoom);
   cameraZoomRef.current = cameraZoom;
   const cameraMirrorRef = useRef(true);
@@ -79,6 +81,10 @@ function EffectsOutput() {
   const demonTrackingStartingRef = useRef(false);
   const demonTrackingRequestRef = useRef(0);
   const commentSpeechRef = useRef<CommentSpeechService | null>(null);
+  const [genkidamaHands, setGenkidamaHands] = useState<GenkidamaHandsPose | null>(null);
+  const [genkidamaSettings, setGenkidamaSettings] = useState<GenkidamaSettings>({ requiredComments: 10, attackVideoPath: null });
+  const [genkidamaEnergy, setGenkidamaEnergy] = useState<GenkidamaEnergyContribution | null>(null);
+  const genkidamaActiveRef = useRef(false);
 
   function stopDemonTracking() {
     demonTrackingRequestRef.current += 1;
@@ -91,8 +97,8 @@ function EffectsOutput() {
   }
 
   async function startDemonTracking() {
-    const demonNeeded = activeEffectsRef.current.some(item => item.definition.visual === "demon");
-    const faceNeeded = detectionSettingsRef.current.facial || demonNeeded || Boolean(headViewerRef.current);
+    const faceEffectNeeded = activeEffectsRef.current.some(item => item.definition.tracking?.face || item.definition.visual === "demon");
+    const faceNeeded = detectionSettingsRef.current.facial || detectionSettingsRef.current.gesture || faceEffectNeeded || Boolean(headViewerRef.current);
     if (!streamRef.current || !videoRef.current || !faceNeeded || demonTrackingCleanupRef.current || demonTrackingStartingRef.current) return;
     demonTrackingStartingRef.current = true;
     const requestId = ++demonTrackingRequestRef.current;
@@ -115,7 +121,7 @@ function EffectsOutput() {
           void window.livefx.notifyDetection(rule.id, confidence, `face:${expression}:${Date.now()}`).catch(error => console.warn("[LiveFX] Could not publish facial detection:", error));
         }
       );
-      const stillNeeded = detectionSettingsRef.current.facial || activeEffectsRef.current.some(item => item.definition.visual === "demon") || Boolean(headViewerRef.current);
+      const stillNeeded = detectionSettingsRef.current.facial || detectionSettingsRef.current.gesture || activeEffectsRef.current.some(item => item.definition.tracking?.face || item.definition.visual === "demon") || Boolean(headViewerRef.current);
       if (requestId !== demonTrackingRequestRef.current || !stillNeeded) {
         cleanup();
       } else {
@@ -204,11 +210,12 @@ function EffectsOutput() {
       const cleanupTracking = await startHandGestureTracking(
         cameraVideo,
         position => {
-          setHeartPosition(position);
-          if (position && !heartGestureActiveRef.current) {
+          const suppressHeart = genkidamaActiveRef.current;
+          setHeartPosition(suppressHeart ? null : position);
+          if (position && !suppressHeart && !heartGestureActiveRef.current) {
             heartGestureActiveRef.current = true;
             void window.livefx.notifyHeartGesture().catch(error => console.warn("[LiveFX] Could not notify heart gesture:", error));
-          } else if (!position) {
+          } else if (!position || suppressHeart) {
             heartGestureActiveRef.current = false;
           }
         },
@@ -224,6 +231,12 @@ function EffectsOutput() {
           );
           if (!rule) return;
           void window.livefx.notifyDetection(rule.id, confidence, `hand:${gesture}:${Date.now()}`).catch(error => console.warn("[LiveFX] Could not publish hand gesture detection:", error));
+        },
+        () => demonPoseRef.current?.mouth ?? null,
+        pose => {
+          if (activeEffectsRef.current.some(item => item.definition.visual === "super-saiyan")) {
+            setGenkidamaHands(pose);
+          }
         }
       );
       if (requestId === cameraRequestRef.current) trackingCleanupRef.current = cleanupTracking;
@@ -311,15 +324,17 @@ function EffectsOutput() {
     void window.livefx.getDetectionSettings().then(settings => { if (!cancelled) setDetectionSettings(settings); })
       .catch(error => console.warn("[LiveFX] Could not load detection settings:", error));
     const unsubscribe = window.livefx.onDetectionSettingsChanged(settings => setDetectionSettings(settings));
-    return () => { cancelled = true; unsubscribe(); };
+    void window.livefx.getHairCalibration().then(cal => { if (!cancelled) setHairCalibration(cal); }).catch(() => undefined);
+    const unsubscribeHair = window.livefx.onHairCalibrationChanged(cal => setHairCalibration(cal));
+    return () => { cancelled = true; unsubscribe(); unsubscribeHair(); };
   }, []);
 
   useEffect(() => {
     if (cameraState !== "connected") return;
-    const demonNeeded = activeEffects.some(item => item.definition.visual === "demon");
-    if (detectionSettings.facial || demonNeeded || Boolean(headViewer)) void startDemonTracking();
+    const faceEffectNeeded = activeEffects.some(item => item.definition.tracking?.face || item.definition.visual === "demon");
+    if (detectionSettings.facial || detectionSettings.gesture || faceEffectNeeded || Boolean(headViewer)) void startDemonTracking();
     else stopDemonTracking();
-  }, [cameraState, detectionSettings.facial, Boolean(headViewer), activeEffects.map(item => item.triggerId).join("|")]);
+  }, [cameraState, detectionSettings.facial, detectionSettings.gesture, Boolean(headViewer), activeEffects.map(item => item.triggerId).join("|")]);
 
   useEffect(() => {
     const refresh = async () => {
@@ -333,48 +348,6 @@ function EffectsOutput() {
     const unsubscribeRefresh = window.livefx.onCameraDevicesRefresh(() => void refresh());
     return unsubscribeRefresh;
   }, []);
-
-  useEffect(() => {
-    const demonActive = activeEffects.some(item => item.definition.visual === "demon");
-    const videoElement = videoRef.current;
-    const canvasElement = hellSceneCanvasRef.current;
-    if (!demonActive || cameraState !== "connected" || !videoElement || !canvasElement) {
-      setHellSceneStatus("loading");
-      setHellSceneMessage("");
-      return;
-    }
-
-    let cancelled = false;
-    let dispose: (() => void) | null = null;
-    setHellSceneStatus("loading");
-    setHellSceneMessage("Preparing the animated hell background…");
-
-    void startHellSceneRenderer(
-      videoElement,
-      canvasElement,
-      () => cameraZoomRef.current,
-      (status, message) => {
-        if (cancelled) return;
-        setHellSceneStatus(status);
-        setHellSceneMessage(message ?? "");
-      },
-      cameraMirrorRef.current
-    ).then(cleanup => {
-      if (cancelled) cleanup();
-      else dispose = cleanup;
-    }).catch(error => {
-      if (cancelled) return;
-      const message = error instanceof Error ? error.message : String(error);
-      setHellSceneStatus("error");
-      setHellSceneMessage(message);
-      console.error("[LiveFX] Could not start the animated hell scene:", error);
-    });
-
-    return () => {
-      cancelled = true;
-      dispose?.();
-    };
-  }, [activeEffects.filter(item => item.definition.visual === "demon").map(item => item.triggerId).join("|"), cameraState]);
 
   useEffect(() => {
     const service = new CommentSpeechService(
@@ -416,9 +389,20 @@ function EffectsOutput() {
       if (sessionRunningRef.current) void startCamera();
     }).catch(error => console.error("[LiveFX] Could not read session status:", error));
 
+    window.livefx.getHairCalibration().then(setHairCalibration).catch(() => undefined);
+    const unsubscribeHairCalibration = window.livefx.onHairCalibrationChanged(setHairCalibration);
+    window.livefx.getGenkidamaSettings().then(setGenkidamaSettings).catch(() => undefined);
+    const unsubscribeGenkidamaSettings = window.livefx.onGenkidamaSettingsChanged(setGenkidamaSettings);
     const unsubscribe = window.livefx.onLiveEvent((event: LiveEvent) => {
       if (event.type === "comment.received" && sessionRunningRef.current) {
         commentSpeechRef.current?.enqueueComment(event.username, event.comment, event.at);
+        setGenkidamaEnergy({
+          id: `comment:${event.username}:${event.at}:${Math.random().toString(36).slice(2, 7)}`,
+          amount: 1,
+          source: "comment",
+          username: event.username,
+          avatarUrl: event.avatarUrl
+        });
       }
       if (event.type === "effect.stopped") {
         removeActiveEffect(event.triggerId);
@@ -438,14 +422,16 @@ function EffectsOutput() {
       }
       if (event.type === "viewer.joined") {
         const viewer = { id: `${event.username}-${event.at}`, username: event.username, avatarUrl: event.avatarUrl };
-        setViewers(current => [viewer, ...current].slice(0, 3));
-        window.setTimeout(() => setViewers(current => current.filter(item => item.id !== viewer.id)), 6000);
-        if (headViewerTimerRef.current !== null) window.clearTimeout(headViewerTimerRef.current);
-        setHeadViewer(viewer);
-        headViewerTimerRef.current = window.setTimeout(() => {
-          setHeadViewer(current => (current?.id === viewer.id ? null : current));
-          headViewerTimerRef.current = null;
-        }, 3500);
+        setViewers(current => [viewer, ...current].slice(0, 5));
+        window.setTimeout(() => setViewers(current => current.filter(item => item.id !== viewer.id)), 5000);
+        if (!genkidamaActiveRef.current) {
+          if (headViewerTimerRef.current !== null) window.clearTimeout(headViewerTimerRef.current);
+          setHeadViewer(viewer);
+          headViewerTimerRef.current = window.setTimeout(() => {
+            setHeadViewer(current => (current?.id === viewer.id ? null : current));
+            headViewerTimerRef.current = null;
+          }, 3500);
+        }
       }
       if (event.type === "system.message" && event.message.includes("session started")) {
         sessionRunningRef.current = true;
@@ -470,6 +456,8 @@ function EffectsOutput() {
     return () => {
       disposed = true;
       unsubscribe();
+      unsubscribeHairCalibration();
+      unsubscribeGenkidamaSettings();
       cameraRequestRef.current += 1;
       demonTrackingRequestRef.current += 1;
       cameraStartingRef.current = false;
@@ -505,17 +493,31 @@ function EffectsOutput() {
     mouth: mapDemonFeature(demonPose.mouth, video, cameraZoom)
   } : null;
   const headViewerAnchor = demonPose && video ? mapDemonFeature(demonPose.headTop, video, cameraZoom) : null;
+  const saiyanFeatures = demonPose && video ? {
+    leftEye: mapDemonFeature(demonPose.leftEye, video, cameraZoom),
+    rightEye: mapDemonFeature(demonPose.rightEye, video, cameraZoom),
+    headTop: mapDemonFeature(demonPose.headTop, video, cameraZoom),
+    hairAnchor: mapDemonFeature(demonPose.hairAnchor, video, cameraZoom),
+    leftBrow: mapDemonFeature(demonPose.leftBrow, video, cameraZoom),
+    rightBrow: mapDemonFeature(demonPose.rightBrow, video, cameraZoom),
+    rotation: demonPose.rotation,
+    eyeContours: demonPose.eyeContours ? {
+      left: demonPose.eyeContours.left.map(pt => mapDemonFeature({ x: pt.x, y: pt.y, width: 0 }, video, cameraZoom)),
+      right: demonPose.eyeContours.right.map(pt => mapDemonFeature({ x: pt.x, y: pt.y, width: 0 }, video, cameraZoom)),
+      leftIrisRadius: mapDemonFeature({ x: 0, y: 0, width: demonPose.eyeContours.leftIrisRadius }, video, cameraZoom).width,
+      rightIrisRadius: mapDemonFeature({ x: 0, y: 0, width: demonPose.eyeContours.rightIrisRadius }, video, cameraZoom).width
+    } : undefined
+  } : null;
   const happyReactionActive = activeEffects.some(item => item.definition.visual === "happy");
   const sadReactionActive = activeEffects.some(item => item.definition.visual === "sad");
   const demonActive = activeEffects.some(item => item.definition.visual === "demon");
-  const hellSceneReady = demonActive && hellSceneStatus === "ready";
+  const superSaiyanActive = activeEffects.some(item => item.definition.visual === "super-saiyan");
   const iphoneCameraClass = cameraIsIphone ? "iphone-camera" : "";
 
   const activeThemes = activeEffects.map(item => `theme-${item.definition.visual}`).join(" ");
 
   return <main className={`output-screen portrait-output ${activeThemes}`}>
-    <video ref={videoRef} className={`camera-feed ${iphoneCameraClass} ${hellSceneReady ? "camera-layer-hidden" : ""}`} autoPlay muted playsInline style={{ "--camera-zoom": cameraZoom, "--camera-mirror": cameraIsIphone ? 1 : -1 } as CSSProperties} />
-    {demonActive && <canvas ref={hellSceneCanvasRef} className={`hell-scene-canvas ${hellSceneReady ? "ready" : "loading"}`} aria-label="Animated inferno background with camera subject cut out" />}
+    <video ref={videoRef} className={`camera-feed ${iphoneCameraClass}`} autoPlay muted playsInline style={{ "--camera-zoom": cameraZoom, "--camera-mirror": cameraIsIphone ? 1 : -1 } as CSSProperties} />
     <div className="output-label">LIVEFX · CLEAN OUTPUT</div>
     <div className={`tracking-status ${trackingStatus}`} title={trackingMessage}>
       {trackingStatus === "ready" ? "HAND TRACKING READY" : trackingStatus === "error" ? "HAND TRACKING UNAVAILABLE" : "LOADING HAND TRACKING…"}
@@ -530,9 +532,6 @@ function EffectsOutput() {
     </div>
     {demonActive && <div className={`demon-tracking-status ${demonTrackingStatus}`} title={demonTrackingMessage}>
       {demonTrackingStatus === "ready" ? "DEMON FACE TRACKING" : demonTrackingStatus === "error" ? "FACE TRACKING ERROR" : "LOADING FACE TRACKING…"}
-    </div>}
-    {demonActive && <div className={`hell-scene-status ${hellSceneStatus}`} title={hellSceneMessage}>
-      {hellSceneStatus === "ready" ? "INFERNO BACKGROUND LIVE" : hellSceneStatus === "error" ? "HELL BACKGROUND UNAVAILABLE · CAMERA FALLBACK" : "BUILDING THE INFERNO…"}
     </div>}
     {cameraState !== "connected" && <div className="camera-placeholder">
       <div className="camera-icon">◎</div>
@@ -549,6 +548,44 @@ function EffectsOutput() {
     </div>}
     {activeEffects.map(item => <EffectOverlay key={item.triggerId} effect={item.definition} triggerId={item.triggerId} />)}
     <DemonFaceOverlay features={demonFeatures} active={demonActive} />
+    <SaiyanAuraOverlay
+      active={superSaiyanActive}
+      videoRef={videoRef}
+      getZoom={() => cameraZoomRef.current}
+      mirrorOutput={cameraMirrorRef.current}
+      getFaceExclusion={() => {
+        const pose = demonPoseRef.current;
+        const vid = videoRef.current;
+        if (!pose || !vid) return null;
+        const eyeMidX = (pose.leftEye.x + pose.rightEye.x) / 2;
+        const eyeMidY = (pose.leftEye.y + pose.rightEye.y) / 2;
+        const center = mapDemonFeature({ x: eyeMidX, y: eyeMidY * 0.65 + pose.mouth.y * 0.35, width: pose.hairAnchor.width }, vid, cameraZoomRef.current);
+        return { left: center.left, top: center.top, radius: Math.max(48, center.width * 0.72) };
+      }}
+    />
+    <SaiyanFaceOverlay features={saiyanFeatures} calibration={hairCalibration} active={superSaiyanActive} />
+    <GenkidamaOverlay
+      active={superSaiyanActive}
+      hands={genkidamaHands}
+      settings={genkidamaSettings}
+      energyContribution={genkidamaEnergy}
+      onGoalReached={() => undefined}
+      onStateChange={state => {
+        const isActive = state !== "IDLE";
+        genkidamaActiveRef.current = isActive;
+        if (isActive) {
+          setHeartPosition(null);
+          heartGestureActiveRef.current = false;
+          if (headViewerTimerRef.current !== null) {
+            window.clearTimeout(headViewerTimerRef.current);
+            headViewerTimerRef.current = null;
+          }
+          setHeadViewer(null);
+        }
+        void window.livefx.publishGenkidamaState(state);
+      }}
+      onAttackVideoStateChange={playing => void window.livefx.setSaiyanAudioSuppressed(playing)}
+    />
     <FacialReactionOverlay features={facialReactionFeatures} happy={happyReactionActive} sad={sadReactionActive} />
     <HeadViewerOverlay anchor={headViewerAnchor} viewer={headViewer} />
   </main>;

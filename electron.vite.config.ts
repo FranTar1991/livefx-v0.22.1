@@ -16,6 +16,7 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()],
   },
   renderer: {
+    assetsInclude: ["**/*.glb"],
     plugins: [react()],
     build: {
       rollupOptions: {

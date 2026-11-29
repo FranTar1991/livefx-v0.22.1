@@ -48,7 +48,7 @@ const VISION_VERSION = "0.10.21";
 const VISION_MODULE_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VISION_VERSION}/vision_bundle.mjs`;
 const VISION_WASM_URL = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VISION_VERSION}/wasm`;
 const SELFIE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite";
-const HELL_BACKGROUND_URL = new URL("../assets/demon-hellscape.png", import.meta.url).href;
+const HELL_BACKGROUND_URL = new URL("../super-saiyan/assets/saiyan-arena.png", import.meta.url).href;
 const SEGMENT_INTERVAL_MS = 95;
 const MAX_RENDER_DPR = 1.5;
 

@@ -4,7 +4,7 @@ import { EffectService } from "../effects/effect-service";
 
 export type DetectionResult =
   | { accepted: true; triggered: true; ruleId: DetectionRuleId }
-  | { accepted: false; triggered: false; reason: "unknown-rule" | "duplicate" | "cooldown" | "low-confidence" };
+  | { accepted: false; triggered: false; reason: "unknown-rule" | "duplicate" | "cooldown" | "low-confidence" | "indefinite-active" | "effect-disabled" };
 
 /** Central gate for all detection inputs. Adapters report a detection; this service applies policy. */
 export class DetectionService {
@@ -33,20 +33,25 @@ export class DetectionService {
       this.remember(dedupeKey, now);
       return { accepted: false, triggered: false, reason: "cooldown" };
     }
+    if (rule.effectId && !this.effects.isEffectEnabled(rule.effectId)) {
+      return { accepted: false, triggered: false, reason: "effect-disabled" };
+    }
+    if (rule.effectId && rule.durationMs === null && this.effects.activeIndefiniteCount() > 0) {
+      return { accepted: false, triggered: false, reason: "indefinite-active" };
+    }
 
     this.remember(dedupeKey, now);
     this.lastTriggeredAt.set(ruleId, now);
     if (rule.effectId) {
       // Detection configuration owns duration behavior. The effect registry
       // owns presentation/audio, while this rule owns finite vs indefinite.
-      this.effects.trigger(rule.effectId, rule.durationMs);
+      this.effects.trigger(rule.effectId, rule.durationMs, rule.id);
     } else if (rule.action === "stop-all-indefinite-effects") {
-      // Stop only effects configured under Voice → Plays indefinitely. This
-      // remains data-driven as new voice rules are added to the registry.
-      const voiceIndefiniteIds = this.registry.forMethod("voice")
-        .filter(candidate => candidate.category === "plays-indefinitely" && candidate.durationMs === null && candidate.effectId)
+      // Stop all effects configured with durationMs=null across any method.
+      const indefiniteIds = this.registry.list()
+        .filter(candidate => candidate.durationMs === null && candidate.effectId)
         .map(candidate => candidate.effectId!);
-      this.effects.stopIndefiniteEffectsForEffectIds(voiceIndefiniteIds, "victory-sign");
+      this.effects.stopIndefiniteEffectsForEffectIds(indefiniteIds, "victory-sign");
     } else return { accepted: false, triggered: false, reason: "unknown-rule" };
     this.sequence += 1;
     return { accepted: true, triggered: true, ruleId };

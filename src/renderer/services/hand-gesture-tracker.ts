@@ -1,11 +1,25 @@
 import { getDetectionRulesFor } from "../../shared/detection-config";
 
 export interface HeartGesturePosition { x: number; y: number; size: number }
+export interface GenkidamaHandsPose {
+  /** Normalized screen coordinates (0..1) of the midpoint between both hands. */
+  x: number;
+  y: number;
+  /** Distance between hands in normalized screen coordinates. */
+  handGap: number;
+  /** Average apparent hand size (wrist to middle MCP) in normalized coordinates. */
+  handScale: number;
+  /** True when both hands are raised above the presenter's head to gather energy. */
+  raisedAboveHead: boolean;
+  /** True when both hands thrust forward/downward to throw the Genkidama. */
+  throwingForward: boolean;
+}
 export type HandTrackingStatus = "loading" | "ready" | "error";
-export type RecognizedHandGesture = "thumbs-up" | "victory-sign";
+export type RecognizedHandGesture = "thumbs-up" | "thumbs-down" | "victory-sign" | "hand-over-mouth" | "arms-crossed";
 
 type Landmark = { x: number; y: number; z?: number };
-type HandLandmarkerResult = { landmarks: Landmark[][] };
+type Handedness = Array<{ categoryName?: string; score?: number }>;
+type HandLandmarkerResult = { landmarks: Landmark[][]; handednesses?: Handedness[] };
 type HandLandmarkerInstance = { detectForVideo(video: HTMLVideoElement, timestampMs: number): HandLandmarkerResult; close(): void };
 type VisionModule = {
   FilesetResolver: { forVisionTasks(wasmPath: string): Promise<unknown> };
@@ -29,10 +43,53 @@ function findHeartGesture(hands: Landmark[][], mirrorOutput: boolean): HeartGest
   const thumbCenter = { x: (thumbA.x + thumbB.x) / 2, y: (thumbA.y + thumbB.y) / 2 };
   const verticalGap = thumbCenter.y - indexCenter.y;
   const horizontalOffset = Math.abs(thumbCenter.x - indexCenter.x);
-  if (indexGap > 0.17 || thumbGap > 0.19 || verticalGap < 0.045 || verticalGap > 0.42 || horizontalOffset > 0.16) return null;
+  if (
+    indexGap > 0.13 ||
+    thumbGap > 0.15 ||
+    verticalGap < 0.045 ||
+    verticalGap > 0.36 ||
+    horizontalOffset > 0.13 ||
+    Math.min(indexCenter.y, thumbCenter.y) < 0.28
+  ) {
+    return null;
+  }
   const centerX = (indexCenter.x + thumbCenter.x) / 2;
   const centerY = (indexCenter.y + thumbCenter.y) / 2;
   return { x: (mirrorOutput ? 1 - centerX : centerX) * 100, y: centerY * 100, size: Math.max(76, Math.min(190, 82 + verticalGap * 330)) };
+}
+
+/** Detects two hands raised above head (activation/gathering) or thrusting forward (throw). */
+export function detectGenkidamaHands(hands: Landmark[][], mirrorOutput: boolean): GenkidamaHandsPose | null {
+  if (hands.length < 2) return null;
+  const first = hands[0];
+  const second = hands[1];
+  if (first.length < 21 || second.length < 21) return null;
+  const palmA = { x: (first[0].x + first[9].x) / 2, y: (first[0].y + first[9].y) / 2 };
+  const palmB = { x: (second[0].x + second[9].x) / 2, y: (second[0].y + second[9].y) / 2 };
+  const mappedA = { x: mirrorOutput ? 1 - palmA.x : palmA.x, y: palmA.y };
+  const mappedB = { x: mirrorOutput ? 1 - palmB.x : palmB.x, y: palmB.y };
+  const handGap = Math.hypot(mappedA.x - mappedB.x, mappedA.y - mappedB.y);
+  const scaleA = distance(first[0], first[9]);
+  const scaleB = distance(second[0], second[9]);
+  const handScale = (scaleA + scaleB) / 2;
+  const raisedAboveHead =
+    Math.max(mappedA.y, mappedB.y) < 0.38 &&
+    Math.min(mappedA.y, mappedB.y) < 0.32 &&
+    handGap < 0.65;
+  const palmsForward =
+    palmFacingCameraConfidence(first) >= 0.35 &&
+    palmFacingCameraConfidence(second) >= 0.35;
+  const throwingForward =
+    (mappedA.y >= 0.45 && mappedB.y >= 0.45) ||
+    (palmsForward && (mappedA.y >= 0.36 || mappedB.y >= 0.36) && handScale >= 0.095);
+  return {
+    x: (mappedA.x + mappedB.x) / 2,
+    y: (mappedA.y + mappedB.y) / 2,
+    handGap,
+    handScale,
+    raisedAboveHead,
+    throwingForward
+  };
 }
 
 function fingerExtended(hand: Landmark[], tip: number, pip: number): boolean {
@@ -62,10 +119,15 @@ export function classifyHandGesture(hand: Landmark[]): { gesture: RecognizedHand
   const pinky = fingerExtended(hand, 20, 18);
   const thumbExtended = distance(hand[4], hand[5]) > distance(hand[3], hand[5]) * 1.12;
   const thumbPointsUp = hand[4].y < hand[3].y - 0.045;
+  const thumbPointsDown = hand[4].y > hand[3].y + 0.045;
 
   if (thumbExtended && thumbPointsUp && !index && !middle && !ring && !pinky) {
     const separation = Math.min(1, (hand[3].y - hand[4].y) / 0.16);
     return { gesture: "thumbs-up", confidence: Math.min(0.96, 0.78 + separation * 0.18) };
+  }
+  if (thumbExtended && thumbPointsDown && !index && !middle && !ring && !pinky) {
+    const separation = Math.min(1, (hand[4].y - hand[3].y) / 0.16);
+    return { gesture: "thumbs-down", confidence: Math.min(0.96, 0.78 + separation * 0.18) };
   }
   if (index && middle && !ring && !pinky) {
     const spread = distance(hand[8], hand[12]);
@@ -77,13 +139,64 @@ export function classifyHandGesture(hand: Landmark[]): { gesture: RecognizedHand
   return null;
 }
 
+/** Detects a hand covering the tracked mouth area. */
+export function classifyHandOverMouth(
+  hands: Landmark[][],
+  mouthAnchor: { x: number; y: number; width: number } | null | undefined,
+  mirrorOutput = true
+): { gesture: "hand-over-mouth"; confidence: number } | null {
+  if (!mouthAnchor || hands.length === 0) return null;
+  const threshold = Math.max(0.085, mouthAnchor.width * 0.95);
+  for (const hand of hands) {
+    if (hand.length < 13) continue;
+    const palmCenter = hand[9];
+    const mappedX = mirrorOutput ? 1 - palmCenter.x : palmCenter.x;
+    const dist = Math.hypot(mappedX - mouthAnchor.x, palmCenter.y - mouthAnchor.y);
+    if (dist <= threshold) {
+      const closeness = Math.max(0, 1 - dist / threshold);
+      return { gesture: "hand-over-mouth", confidence: Math.min(0.96, 0.80 + closeness * 0.16) };
+    }
+  }
+  return null;
+}
+
+/** Detects two arms crossed in front of the camera (Right hand on the right, Left hand on the left in raw sensor space). */
+export function classifyTwoHandCrossed(
+  landmarks: Landmark[][],
+  handednesses?: Handedness[]
+): { gesture: "arms-crossed"; confidence: number } | null {
+  if (landmarks.length < 2 || !handednesses || handednesses.length < 2) return null;
+  let leftIndex = -1;
+  let rightIndex = -1;
+  let minScore = 1;
+  for (let i = 0; i < 2; i += 1) {
+    const entry = handednesses[i]?.[0];
+    if (!entry?.categoryName || typeof entry.score !== "number" || entry.score < 0.65) return null;
+    if (entry.categoryName === "Left") { leftIndex = i; minScore = Math.min(minScore, entry.score); }
+    if (entry.categoryName === "Right") { rightIndex = i; minScore = Math.min(minScore, entry.score); }
+  }
+  if (leftIndex < 0 || rightIndex < 0 || leftIndex === rightIndex) return null;
+  const leftWrist = landmarks[leftIndex][0];
+  const rightWrist = landmarks[rightIndex][0];
+  if (!leftWrist || !rightWrist) return null;
+  const dx = rightWrist.x - leftWrist.x;
+  const dy = Math.abs(rightWrist.y - leftWrist.y);
+  if (dx > 0.04 && dx < 0.55 && dy < 0.25) {
+    return { gesture: "arms-crossed", confidence: Math.min(0.95, 0.78 + Math.min(0.12, dx * 0.4) + (minScore - 0.65) * 0.15) };
+  }
+  return null;
+}
+
 /** Loads MediaPipe once and emits transition-only gesture detections plus the hand-heart position. */
 export async function startHandGestureTracking(
   video: HTMLVideoElement,
   onHeart: (position: HeartGesturePosition | null) => void,
   onStatus: (status: HandTrackingStatus, message?: string) => void,
   mirrorOutput = true,
-  onDetection?: (gesture: RecognizedHandGesture, confidence: number) => void
+  onDetection?: (gesture: RecognizedHandGesture, confidence: number) => void,
+  getMouthAnchor?: () => { x: number; y: number; width: number } | null,
+  onKamehameha?: (pose: GenkidamaHandsPose | null) => void,
+  onArmLandmarks?: (points: Array<{ x: number; y: number; radius: number }>) => void
 ): Promise<() => void> {
   let disposed = false;
   let frameHandle = 0;
@@ -94,13 +207,16 @@ export async function startHandGestureTracking(
   let smoothed: HeartGesturePosition | null = null;
   const gestureThresholds = new Map<RecognizedHandGesture, number>();
   for (const rule of getDetectionRulesFor("gesture")) {
-    if (rule.trigger.kind === "hand-gesture" && (rule.trigger.gesture === "thumbs-up" || rule.trigger.gesture === "victory-sign")) {
+    if (rule.trigger.kind === "hand-gesture") {
       gestureThresholds.set(rule.trigger.gesture, rule.minimumConfidence);
     }
   }
   const gestureState = new Map<RecognizedHandGesture, { onFrames: number; offFrames: number; active: boolean; confidence: number }>([
     ["thumbs-up", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }],
-    ["victory-sign", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }]
+    ["thumbs-down", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }],
+    ["victory-sign", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }],
+    ["hand-over-mouth", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }],
+    ["arms-crossed", { onFrames: 0, offFrames: 0, active: false, confidence: 0 }]
   ]);
 
   onStatus("loading", "Loading on-device hand tracking model…");
@@ -125,7 +241,8 @@ export async function startHandGestureTracking(
         lastInferenceAt = now;
         try {
           const result = landmarker!.detectForVideo(video, now);
-          const detectedHeart = findHeartGesture(result.landmarks, mirrorOutput);
+          const genkidamaHands = detectGenkidamaHands(result.landmarks, mirrorOutput);
+          const detectedHeart = genkidamaHands?.raisedAboveHead ? null : findHeartGesture(result.landmarks, mirrorOutput);
           if (detectedHeart) {
             lastHeartAt = now;
             smoothed = smoothed ? {
@@ -134,10 +251,31 @@ export async function startHandGestureTracking(
               size: smoothed.size * 0.7 + detectedHeart.size * 0.3
             } : detectedHeart;
             onHeart(smoothed);
-          } else if (now - lastHeartAt > 180) { smoothed = null; onHeart(null); }
+          } else if (genkidamaHands?.raisedAboveHead || now - lastHeartAt > 180) {
+            smoothed = null;
+            onHeart(null);
+          }
+
+          onKamehameha?.(detectedHeart ? null : genkidamaHands);
+
+          if (onArmLandmarks) {
+            const armPoints: Array<{ x: number; y: number; radius: number }> = [];
+            for (const hand of result.landmarks) {
+              if (hand.length < 13) continue;
+              const handSize = Math.max(0.05, distance(hand[0], hand[9]));
+              armPoints.push({ x: hand[0].x, y: hand[0].y, radius: handSize * 0.78 });
+              armPoints.push({ x: hand[9].x, y: hand[9].y, radius: handSize * 0.88 });
+              armPoints.push({ x: hand[12].x, y: hand[12].y, radius: handSize * 0.55 });
+            }
+            onArmLandmarks(armPoints);
+          }
 
           const classifications = result.landmarks.map(classifyHandGesture).filter((item): item is NonNullable<typeof item> => Boolean(item));
-          for (const gesture of ["thumbs-up", "victory-sign"] as const) {
+          const crossed = classifyTwoHandCrossed(result.landmarks, result.handednesses);
+          if (crossed) classifications.push(crossed);
+          const handOverMouth = crossed ? null : classifyHandOverMouth(result.landmarks, getMouthAnchor?.(), mirrorOutput);
+          if (handOverMouth) classifications.push(handOverMouth);
+          for (const gesture of ["thumbs-up", "thumbs-down", "victory-sign", "hand-over-mouth", "arms-crossed"] as const) {
             const best = classifications.filter(item => item.gesture === gesture).sort((a, b) => b.confidence - a.confidence)[0];
             const state = gestureState.get(gesture)!;
             if (best && best.confidence >= (gestureThresholds.get(gesture) ?? 1)) {
@@ -176,5 +314,7 @@ export async function startHandGestureTracking(
     landmarker?.close();
     landmarker = null;
     onHeart(null);
+    onKamehameha?.(null);
+    onArmLandmarks?.([]);
   };
 }

@@ -38,7 +38,7 @@ export type FacialExpressionTuning =
 export type DetectionTrigger =
   | { kind: "audio-pattern"; pattern: "sustained-yell" | "evil-laugh" | "hand-clap"; evilLaughTuning?: EvilLaughTuning }
   | { kind: "facial-expression"; expression: "sad" | "happy"; facialTuning: FacialExpressionTuning }
-  | { kind: "hand-gesture"; gesture: "thumbs-up" | "victory-sign" };
+  | { kind: "hand-gesture"; gesture: "thumbs-up" | "thumbs-down" | "victory-sign" | "hand-over-mouth" | "arms-crossed" };
 
 export interface DetectionRule {
   id: DetectionRuleId;
@@ -59,68 +59,22 @@ export interface DetectionRule {
 /** Declarative detection catalog: add triggers and thresholds here, not in UI components. */
 export const DETECTION_RULES: readonly DetectionRule[] = [
   {
-    id: "voice.super-saiyan-yell", method: "voice", category: "plays-indefinitely",
-    name: "Super Saiyan Transformation", description: "A sustained, powerful voiced yell (AHHH).",
+    id: "voice.sustained-yell", method: "voice", category: "plays-indefinitely",
+    name: "Super Saiyan Transformation", description: "Hold a sustained “aaaaaah” yell into the microphone to power up until the Victory Sign.",
     trigger: { kind: "audio-pattern", pattern: "sustained-yell" }, effectId: "super-saiyan",
     durationMs: null, cooldownMs: 3500, minimumConfidence: 0.72
   },
   {
-    id: "voice.evil-laugh", method: "voice", category: "plays-indefinitely",
-    name: "Evil Transformation", description: "A deliberately exaggerated, rhythmic laugh with at least six distinct high-energy voiced bursts.",
-    trigger: {
-      kind: "audio-pattern", pattern: "evil-laugh",
-      evilLaughTuning: {
-        minimumRms: 0.14,
-        minimumZeroCrossingRate: 0.055,
-        maximumZeroCrossingRate: 0.17,
-        maximumCrestFactor: 2.6,
-        minimumPulseCount: 6,
-        minimumPulseDurationMs: 95,
-        maximumPulseDurationMs: 160,
-        minimumGapMs: 55,
-        maximumGapMs: 145,
-        maximumPulseIntervalMs: 290,
-        maximumIntervalDeviationMs: 28,
-        analysisWindowMs: 2400
-      }
-    },
-    effectId: "demon-transformation", durationMs: null, cooldownMs: 12_000, minimumConfidence: 0.97
+    id: "gesture.arms-crossed", method: "gesture", category: "start-effects",
+    name: "Super Saiyan Transformation (Arms Crossed)", description: "Cross both arms (X-arms) over your chest to power up until the Victory Sign.",
+    trigger: { kind: "hand-gesture", gesture: "arms-crossed" }, effectId: "super-saiyan",
+    durationMs: null, cooldownMs: 3500, minimumConfidence: 0.75
   },
   {
-    id: "voice.hand-clap", method: "voice", category: "plays-for-a-few-seconds",
-    name: "Applause", description: "A sharp hand clap detected through the microphone.",
-    trigger: { kind: "audio-pattern", pattern: "hand-clap" }, effectId: "applause",
-    durationMs: 2600, cooldownMs: 1100, minimumConfidence: 0.72
-  },
-  {
-    id: "facial.sad-expression", method: "facial", category: "plays-for-a-few-seconds",
-    name: "Sad", description: "A sustained sad expression adds oversized crying eyes and a short sad music bed.",
-    trigger: {
-      kind: "facial-expression", expression: "sad",
-      facialTuning: {
-        expression: "sad", minimumFrownPerSide: 0.22, minimumFrownAverage: 0.30,
-        minimumInnerBrow: 0.22, minimumSupportingTension: 0.12
-      }
-    }, effectId: "sad",
-    durationMs: 3000, cooldownMs: 5000, minimumConfidence: 0.72, stabilityMs: 420
-  },
-  {
-    id: "facial.happy-expression", method: "facial", category: "plays-for-a-few-seconds",
-    name: "Happy", description: "A strong, broad smile adds an exaggerated animated grin over your mouth.",
-    trigger: {
-      kind: "facial-expression", expression: "happy",
-      facialTuning: {
-        expression: "happy", minimumSmilePerSide: 0.58, minimumSmileAverage: 0.68,
-        minimumCheekPerSide: 0.16, minimumCheekAverage: 0.22
-      }
-    }, effectId: "happy",
-    durationMs: 3000, cooldownMs: 3800, minimumConfidence: 0.72, stabilityMs: 320
-  },
-  {
-    id: "gesture.thumbs-up", method: "gesture", category: "start-effects",
-    name: "Thumbs Up", description: "Raise one thumb while the other fingers remain curled.",
-    trigger: { kind: "hand-gesture", gesture: "thumbs-up" }, effectId: "thumbs-up",
-    durationMs: 2400, cooldownMs: 1800, minimumConfidence: 0.8
+    id: "gesture.hand-over-mouth", method: "gesture", category: "start-effects",
+    name: "Evil Transformation", description: "Cover your mouth with your hand toward the camera until the Victory Sign.",
+    trigger: { kind: "hand-gesture", gesture: "hand-over-mouth" }, effectId: "demon-transformation",
+    durationMs: null, cooldownMs: 3500, minimumConfidence: 0.78
   },
   {
     id: "gesture.stop-indefinite-effects", method: "gesture", category: "stop-effects",
@@ -178,8 +132,10 @@ export function validateDetectionRules(rules: readonly DetectionRule[] = DETECTI
       if (rule.category === "plays-for-a-few-seconds" && !finiteDuration) errors.push(`${rule.id}: temporary voice effects require a positive duration.`);
       if (rule.trigger.kind === "audio-pattern" && rule.trigger.pattern === "evil-laugh" && !rule.trigger.evilLaughTuning) errors.push(`${rule.id}: evil-laugh requires explicit strict acoustic tuning.`);
     } else if (rule.method === "facial") {
-      if (rule.category !== "plays-for-a-few-seconds" || rule.trigger.kind !== "facial-expression") errors.push(`${rule.id}: facial rules must be temporary facial-expression effects.`);
-      if (!hasEffect || hasAction || !finiteDuration) errors.push(`${rule.id}: facial rules require one effect and a positive duration.`);
+      if ((rule.category !== "plays-for-a-few-seconds" && rule.category !== "plays-indefinitely") || rule.trigger.kind !== "facial-expression") errors.push(`${rule.id}: facial rules must use a valid facial duration category and facial-expression trigger.`);
+      if (!hasEffect || hasAction) errors.push(`${rule.id}: facial rules must define exactly one effect.`);
+      if (rule.category === "plays-indefinitely" && !indefiniteDuration) errors.push(`${rule.id}: indefinite facial effects must have durationMs=null.`);
+      if (rule.category === "plays-for-a-few-seconds" && !finiteDuration) errors.push(`${rule.id}: temporary facial effects require a positive duration.`);
       if (rule.stabilityMs === undefined) errors.push(`${rule.id}: facial rules must define a stability window.`);
       if (rule.trigger.kind === "facial-expression") {
         const tuning = rule.trigger.facialTuning;
@@ -194,7 +150,7 @@ export function validateDetectionRules(rules: readonly DetectionRule[] = DETECTI
     } else if (rule.method === "gesture") {
       if (rule.trigger.kind !== "hand-gesture") errors.push(`${rule.id}: gesture rules require a hand-gesture trigger.`);
       if (rule.category === "start-effects") {
-        if (!hasEffect || hasAction || !finiteDuration) errors.push(`${rule.id}: Start Effects rules require one temporary effect.`);
+        if (!hasEffect || hasAction || (!finiteDuration && !indefiniteDuration)) errors.push(`${rule.id}: Start Effects rules require one effect with finite or indefinite duration.`);
       } else if (rule.category === "stop-effects") {
         if (rule.action !== "stop-all-indefinite-effects" || hasEffect || rule.durationMs !== 0) errors.push(`${rule.id}: Stop Effects rules require the stop-all action, no effectId, and durationMs=0.`);
       } else errors.push(`${rule.id}: gesture rules must use Start Effects or Stop Effects.`);

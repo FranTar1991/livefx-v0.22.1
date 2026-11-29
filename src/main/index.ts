@@ -1,7 +1,9 @@
-import { app, BrowserWindow, ipcMain, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session } from "electron";
 import { createServer, type Server } from "node:http";
 import { timingSafeEqual } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { NativeMicrophoneDetectionService } from "./services/native-microphone-detection-service";
 import { NeuralTtsService } from "./services/neural-tts-service";
 import { DetectionRegistry } from "../core/detection/detection-registry";
@@ -13,7 +15,11 @@ import { EffectRegistry } from "../core/effects/effect-registry";
 import { EffectService } from "../core/effects/effect-service";
 import { TikTokConnector } from "../modules/tiktok/tiktok-connector";
 import { LiveTikTokConnector } from "../modules/tiktok/live-tiktok-connector";
-import type { CameraDeviceInfo, LiveEvent, EffectId, SpeechSettings, SpeechVoiceInfo } from "../shared/contracts";
+import type { CameraDeviceInfo, GenkidamaSettings, GenkidamaState, LiveEvent, EffectId, SaiyanHairCalibration, SpeechSettings, SpeechVoiceInfo } from "../shared/contracts";
+
+protocol.registerSchemesAsPrivileged([
+  { scheme: "livefx-media", privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
+]);
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -31,6 +37,8 @@ if (!gotSingleInstanceLock) {
   let speechSettings: SpeechSettings = { enabled: false, voiceURI: null, rate: 1, volume: 1 };
   let speechVoices: SpeechVoiceInfo[] = [];
   let speechStatus = "Comment voice is off.";
+  let hairCalibration: SaiyanHairCalibration = { scale: 1.0, offsetX: 0, offsetY: 0, depth: 0, rotationDeg: 0 };
+  let genkidamaSettings: GenkidamaSettings = { requiredComments: 10, attackVideoPath: null, auraVolume: 0.03, genkidamaVolume: 0.06, collectingLabel: "Coleccionando energia" };
   let microphoneDetectionService: NativeMicrophoneDetectionService | null = null;
   let detectionSettings: DetectionSettings = { voice: false, facial: false, gesture: false };
 
@@ -197,9 +205,7 @@ if (!gotSingleInstanceLock) {
           const result = detectionService.activate(ruleId, `audio:${ruleId}:${Math.round(features.at)}`, confidence);
           const rule = detectionRegistry.get(ruleId);
           if (result.triggered && rule?.effectId && controlWindow && !controlWindow.isDestroyed()) {
-            const triggerLabel = ruleId === "voice.super-saiyan-yell" ? "Long powerful AHHH yell"
-              : ruleId === "voice.evil-laugh" ? "Exaggerated evil laugh"
-              : "Hand clap detected";
+            const triggerLabel = rule.id === "voice.sustained-yell" ? "Sustained yell detected" : "Hand clap detected";
             controlWindow.webContents.send("audio-detection:recognized", {
               ruleId, effectId: rule.effectId, effectName: rule.name, triggerLabel
             } satisfies AudioDetectionRecognized);
@@ -208,6 +214,58 @@ if (!gotSingleInstanceLock) {
       }
     );
 
+    const calibrationPath = join(app.getPath("userData"), "saiyan-hair-calibration.json");
+    const clampHair = (value: unknown, min: number, max: number, fallback: number) =>
+      typeof value === "number" && Number.isFinite(value) ? Math.max(min, Math.min(max, value)) : fallback;
+    const sanitizeHairCalibration = (raw: Partial<SaiyanHairCalibration> | null | undefined): SaiyanHairCalibration => ({
+      scale: clampHair(raw?.scale, 0.6, 1.6, 1.0),
+      offsetX: clampHair(raw?.offsetX, -0.5, 0.5, 0),
+      offsetY: clampHair(raw?.offsetY, -0.5, 0.5, 0),
+      depth: clampHair(raw?.depth, -0.4, 0.4, 0),
+      rotationDeg: clampHair(raw?.rotationDeg, -30, 30, 0)
+    });
+    try {
+      if (existsSync(calibrationPath)) {
+        hairCalibration = sanitizeHairCalibration(JSON.parse(readFileSync(calibrationPath, "utf8")));
+      }
+    } catch {
+      hairCalibration = sanitizeHairCalibration(null);
+    }
+
+    const genkidamaSettingsPath = join(app.getPath("userData"), "genkidama-settings.json");
+    const sanitizeGenkidamaSettings = (raw: Partial<GenkidamaSettings> | null | undefined): GenkidamaSettings => ({
+      requiredComments: typeof raw?.requiredComments === "number" && Number.isFinite(raw.requiredComments)
+        ? Math.max(1, Math.min(1000, Math.round(raw.requiredComments)))
+        : 10,
+      attackVideoPath: typeof raw?.attackVideoPath === "string" && raw.attackVideoPath.trim().length > 0
+        ? raw.attackVideoPath.trim()
+        : null,
+      auraVolume: typeof raw?.auraVolume === "number" && Number.isFinite(raw.auraVolume)
+        ? Math.max(0, Math.min(1, raw.auraVolume))
+        : 0.03,
+      genkidamaVolume: typeof raw?.genkidamaVolume === "number" && Number.isFinite(raw.genkidamaVolume)
+        ? Math.max(0, Math.min(1, raw.genkidamaVolume))
+        : 0.06,
+      collectingLabel: typeof raw?.collectingLabel === "string" && raw.collectingLabel.trim().length > 0
+        ? raw.collectingLabel.trim().slice(0, 60)
+        : "Coleccionando energia"
+    });
+    try {
+      if (existsSync(genkidamaSettingsPath)) {
+        genkidamaSettings = sanitizeGenkidamaSettings(JSON.parse(readFileSync(genkidamaSettingsPath, "utf8")));
+      }
+    } catch {
+      genkidamaSettings = sanitizeGenkidamaSettings(null);
+    }
+
+    protocol.handle("livefx-media", () => {
+      const videoPath = genkidamaSettings.attackVideoPath;
+      if (!videoPath || !existsSync(videoPath)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return net.fetch(pathToFileURL(videoPath).toString());
+    });
+
     startShutdownServer();
     createWindows();
 
@@ -215,7 +273,14 @@ if (!gotSingleInstanceLock) {
       if (isShuttingDown) throw new Error("LiveFX is shutting down.");
       if (!isSessionRunning) {
         isSessionRunning = true;
-        eventBus.emit({ type: "system.message", message: "LiveFX session started. TikTok remains disconnected until you click Connect.", at: Date.now() });
+        const voiceResult = microphoneDetectionService?.start();
+        detectionSettings = {
+          voice: Boolean(voiceResult?.ok),
+          facial: true,
+          gesture: true
+        };
+        publishDetectionSettings();
+        eventBus.emit({ type: "system.message", message: "LiveFX session started. All detections enabled. TikTok remains disconnected until you click Connect.", at: Date.now() });
       }
       return { status: "running", message: "LiveFX session is running." };
     });
@@ -382,6 +447,72 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     });
     ipcMain.handle("speech:status:get", () => speechStatus);
+    ipcMain.handle("hair:calibration:get", () => ({ ...hairCalibration }));
+    ipcMain.handle("hair:calibration:set", (_event, requested: SaiyanHairCalibration) => {
+      hairCalibration = sanitizeHairCalibration(requested);
+      try {
+        mkdirSync(app.getPath("userData"), { recursive: true });
+        writeFileSync(calibrationPath, JSON.stringify(hairCalibration, null, 2), "utf8");
+      } catch (error) {
+        console.warn("[LiveFX] Could not persist hair calibration:", error);
+      }
+      for (const window of [controlWindow, outputWindow]) {
+        if (window && !window.isDestroyed()) {
+          window.webContents.send("hair:calibration-changed", { ...hairCalibration });
+        }
+      }
+      return { ...hairCalibration };
+    });
+    const saveAndBroadcastGenkidamaSettings = (next: GenkidamaSettings) => {
+      genkidamaSettings = sanitizeGenkidamaSettings(next);
+      try {
+        mkdirSync(app.getPath("userData"), { recursive: true });
+        writeFileSync(genkidamaSettingsPath, JSON.stringify(genkidamaSettings, null, 2), "utf8");
+      } catch (error) {
+        console.warn("[LiveFX] Could not persist Genkidama settings:", error);
+      }
+      for (const window of [controlWindow, outputWindow]) {
+        if (window && !window.isDestroyed()) {
+          window.webContents.send("genkidama:settings-changed", { ...genkidamaSettings });
+        }
+      }
+      return { ...genkidamaSettings };
+    };
+    ipcMain.handle("genkidama:settings:get", () => ({ ...genkidamaSettings }));
+    ipcMain.handle("genkidama:settings:set", (_event, requested: GenkidamaSettings) => {
+      return saveAndBroadcastGenkidamaSettings(requested);
+    });
+    ipcMain.handle("genkidama:video:choose", async () => {
+      const targetWindow = controlWindow && !controlWindow.isDestroyed() ? controlWindow : undefined;
+      const result = await dialog.showOpenDialog(targetWindow as BrowserWindow, {
+        title: "Select Genkidama Attack Video",
+        properties: ["openFile"],
+        filters: [{ name: "Video Files", extensions: ["mp4", "mov", "webm", "m4v"] }]
+      });
+      if (result.canceled || result.filePaths.length === 0) {
+        return { ...genkidamaSettings };
+      }
+      return saveAndBroadcastGenkidamaSettings({
+        ...genkidamaSettings,
+        attackVideoPath: result.filePaths[0]
+      });
+    });
+    ipcMain.handle("genkidama:state:publish", (_event, state: GenkidamaState) => {
+      if (controlWindow && !controlWindow.isDestroyed()) {
+        controlWindow.webContents.send("genkidama:state-changed", state);
+      }
+      return { ok: true };
+    });
+    ipcMain.handle("saiyan:audio:suppressed", (_event, suppressed: boolean) => {
+      if (controlWindow && !controlWindow.isDestroyed()) {
+        controlWindow.webContents.send("saiyan:audio-suppressed", Boolean(suppressed));
+      }
+      return { ok: true };
+    });
+    ipcMain.handle("background:reset", () => {
+      eventBus.emit({ type: "background.reset", at: Date.now() });
+      return { ok: true };
+    });
     ipcMain.handle("speech:test", () => {
       if (outputWindow && !outputWindow.isDestroyed()) {
         outputWindow.webContents.send("speech:test");
@@ -403,7 +534,38 @@ if (!gotSingleInstanceLock) {
       return { ok: true };
     });
 
-    ipcMain.handle("effects:list", () => effects.list());
+    const effectStatesPath = join(app.getPath("userData"), "effect-states.json");
+    try {
+      if (existsSync(effectStatesPath)) {
+        const saved = JSON.parse(readFileSync(effectStatesPath, "utf8")) as Record<string, unknown>;
+        for (const [id, enabled] of Object.entries(saved)) {
+          if (typeof enabled === "boolean") effects.setEnabled(id as EffectId, enabled);
+        }
+      }
+    } catch {
+      /* ignore corrupted effect-states.json */
+    }
+
+    ipcMain.handle("effects:list", () => effects.list({ includeDisabled: true }));
+    ipcMain.handle("effects:set-enabled", (_event, id: EffectId, enabled: boolean) => {
+      const updated = effects.setEnabled(id, Boolean(enabled));
+      if (!updated) throw new Error(`Unknown effect: ${id}`);
+      if (!updated.enabled) {
+        effectService.stopIndefiniteEffectsForEffectIds([id], "effect-disabled");
+      }
+      try {
+        mkdirSync(app.getPath("userData"), { recursive: true });
+        const snapshot = Object.fromEntries(effects.list({ includeDisabled: true }).map(item => [item.id, item.enabled]));
+        writeFileSync(effectStatesPath, JSON.stringify(snapshot, null, 2), "utf8");
+      } catch (error) {
+        console.warn("[LiveFX] Could not persist effect states:", error);
+      }
+      const list = effects.list({ includeDisabled: true });
+      for (const window of [controlWindow, outputWindow]) {
+        if (window && !window.isDestroyed()) window.webContents.send("effects:changed", list);
+      }
+      return list;
+    });
     ipcMain.handle("effects:trigger", (_event, id: EffectId) => {
       // EffectService owns validation, trigger IDs, and domain event publication.
       return effectService.trigger(id);

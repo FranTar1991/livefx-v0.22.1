@@ -1,5 +1,5 @@
 import React from "react";
-import type { DemonFacePose, DemonFeaturePoint } from "../services/demon-face-tracker";
+import type { DemonFacePose, DemonFeaturePoint } from "../../renderer/services/demon-face-tracker";
 
 interface PixelFeature {
   left: number;

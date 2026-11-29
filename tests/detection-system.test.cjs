@@ -10,7 +10,7 @@ const { EffectService } = require(path.join(compiled, "core/effects/effect-servi
 const { EventBus } = require(path.join(compiled, "shared/event-bus.js"));
 const { validateDetectionRules, DETECTION_RULES } = require(path.join(compiled, "shared/detection-config.js"));
 const { classifyFacialExpression, findDemonFacePose } = require(path.join(compiled, "renderer/services/demon-face-tracker.js"));
-const { classifyHandGesture } = require(path.join(compiled, "renderer/services/hand-gesture-tracker.js"));
+const { classifyHandGesture, classifyTwoHandCrossed, classifyHandOverMouth } = require(path.join(compiled, "renderer/services/hand-gesture-tracker.js"));
 
 function feature(at, rms, peak, zeroCrossingRate = 0.12) {
   return { at, rms, peak, zeroCrossingRate };
@@ -50,40 +50,39 @@ function makeThumbsUp() {
 }
 
 async function run() {
-  // Registry architecture and revised v0.22 category totals.
-  assert.equal(DETECTION_RULES.length, 7, "6 effect rules plus 1 stop action");
+  // Registry architecture and active rules (Super Saiyan scream + arms crossed, Evil Transformation, Victory stop).
+  assert.equal(DETECTION_RULES.length, 4, "3 effect rules (2 Super Saiyan triggers + Evil) plus 1 stop action");
   assert.deepEqual(validateDetectionRules(), []);
-  const invalidFacialTuning = DETECTION_RULES.map(rule => rule.id === "facial.happy-expression"
-    ? { ...rule, trigger: { ...rule.trigger, facialTuning: { ...rule.trigger.facialTuning, minimumSmilePerSide: 1.2 } } }
+  const invalidCooldowm = DETECTION_RULES.map(rule => rule.id === "voice.sustained-yell"
+    ? { ...rule, cooldownMs: -1 }
     : rule);
-  assert.ok(validateDetectionRules(invalidFacialTuning).some(error => error.includes("facial tuning minimumSmilePerSide")),
-    "facial thresholds must be validated from the modular detection configuration");
+  assert.ok(validateDetectionRules(invalidCooldowm).some(error => error.includes("cooldownMs")),
+    "rule thresholds must be validated from the modular detection configuration");
   const registry = new DetectionRegistry();
   const rules = registry.listSummaries();
-  assert.equal(rules.filter(rule => rule.method === "voice").length, 3);
-  assert.equal(rules.filter(rule => rule.method === "facial").length, 2);
-  assert.equal(rules.filter(rule => rule.method === "gesture").length, 2);
-  assert.equal(rules.filter(rule => rule.effectId).length, 6, "the revised specification has six effect rules");
+  assert.equal(rules.filter(rule => rule.method === "voice").length, 1);
+  assert.equal(rules.filter(rule => rule.method === "facial").length, 0);
+  assert.equal(rules.filter(rule => rule.method === "gesture").length, 3);
+  assert.equal(rules.filter(rule => rule.effectId).length, 3);
   assert.equal(rules.filter(rule => rule.action).length, 1, "the Victory Sign is one stop-only action");
   assert.equal(rules.some(rule => /winner|smart/i.test(rule.name)), false,
     "Winner and Smart effects are removed; Voice detection is acoustic-only");
   assert.deepEqual(DETECTION_RULES.filter(rule => rule.method === "voice" && rule.trigger.kind === "audio-pattern").map(rule => rule.id), [
-    "voice.super-saiyan-yell", "voice.evil-laugh", "voice.hand-clap"
+    "voice.sustained-yell"
   ]);
-  assert.equal(rules.filter(rule => rule.method === "voice" && rule.category === "plays-indefinitely").length, 2);
-  assert.equal(rules.filter(rule => rule.category === "plays-for-a-few-seconds").length, 3,
-    "Applause, Sad, and Happy are the temporary effects");
-  assert.equal(rules.filter(rule => rule.category === "start-effects").length, 1);
+  assert.equal(rules.filter(rule => rule.durationMs === null).length, 3);
+  assert.equal(rules.filter(rule => rule.category === "start-effects").length, 2);
   assert.equal(rules.filter(rule => rule.category === "stop-effects").length, 1);
-  assert.ok(rules.filter(rule => rule.category === "plays-indefinitely").every(rule => rule.durationMs === null));
-  assert.ok(rules.filter(rule => rule.durationMs !== null && rule.durationMs > 0).every(rule => rule.durationMs >= 2000 && rule.durationMs <= 3000));
 
-  // Every registered effect has a cue implemented by the audio engine.
-  const audioCueCases = new Set(["clap", "party", "crickets", "horror", "fire", "ice", "suspense", "demon", "heart", "super-saiyan", "sad", "happy", "thumbs-up"]);
+  // Every enabled effect has a cue implemented by the audio engine.
+  const audioCueCases = new Set(["clap", "party", "crickets", "horror", "fire", "ice", "suspense", "demon", "heart", "super-saiyan", "sad", "happy", "thumbs-up", "thumbs-down"]);
   const effectRegistry = new EffectRegistry();
   const effectDefinitions = effectRegistry.list();
+  assert.deepEqual(effectDefinitions.map(effect => effect.id), ["super-saiyan"]);
+  assert.deepEqual(effectRegistry.list({ includeDisabled: true }).map(effect => effect.id).sort(), ["demon-transformation", "super-saiyan"]);
+  assert.equal(effectRegistry.get("demon-transformation")?.enabled, false);
   assert.ok(effectDefinitions.every(effect => effect.audioCue && audioCueCases.has(effect.audioCue)));
-  assert.ok(rules.filter(rule => rule.effectId).every(rule => effectRegistry.get(rule.effectId)));
+  effectRegistry.setEnabled("demon-transformation", true);
 
   // Detection policy and lifecycle: configured duration overrides presentation defaults.
   const bus = new EventBus();
@@ -91,106 +90,54 @@ async function run() {
   bus.subscribe(event => events.push(event));
   const effectService = new EffectService(effectRegistry, bus);
   const detection = new DetectionService(registry, effectService);
-  assert.equal(detection.activate("voice.super-saiyan-yell", "yell:1", .95, 1000).triggered, true);
+  assert.equal(detection.activate("voice.sustained-yell", "yell:1", .95, 1000).triggered, true);
   assert.equal(events.at(-1).effectId, "super-saiyan");
   assert.equal(events.at(-1).durationMs, null);
   assert.equal(effectService.activeIndefiniteCount(), 1);
-  assert.equal(detection.activate("voice.super-saiyan-yell", "yell:1", .95, 1100).reason, "duplicate");
-  assert.equal(detection.activate("voice.super-saiyan-yell", "yell:2", .95, 2000).reason, "cooldown");
-  assert.equal(detection.activate("voice.evil-laugh", "laugh:1", .98, 2100).triggered, true);
-  assert.equal(effectService.activeIndefiniteCount(), 2);
-  assert.equal(detection.activate("voice.hand-clap", "clap:1", .95, 2200).triggered, true);
-  assert.equal(events.at(-1).durationMs, 2600);
-  assert.equal(effectService.activeIndefiniteCount(), 2, "finite effects do not enter the indefinite set");
+  assert.equal(detection.activate("voice.sustained-yell", "yell:1", .95, 1100).reason, "duplicate");
+  assert.equal(detection.activate("voice.sustained-yell", "yell:2", .95, 2000).reason, "cooldown");
+  assert.equal(detection.activate("gesture.arms-crossed", "arms:dup", .95, 2050).reason, "indefinite-active", "same transformation must not re-trigger while active");
+  assert.equal(detection.activate("gesture.hand-over-mouth", "mouth:1", .98, 2100).reason, "indefinite-active", "another indefinite transformation must not start while Super Saiyan is active");
+  assert.equal(effectService.activeIndefiniteCount(), 1);
   const triggeredBeforeStop = events.filter(event => event.type === "effect.triggered").length;
   assert.equal(detection.activate("gesture.stop-indefinite-effects", "victory:1", .95, 3000).triggered, true);
   assert.equal(events.filter(event => event.type === "effect.triggered").length, triggeredBeforeStop, "the stop action must not create an effect");
-  assert.equal(events.filter(event => event.type === "effect.stopped" && event.reason === "victory-sign").length, 2);
+  assert.equal(effectService.hasActiveEffect("super-saiyan"), false, "Victory Sign must deactivate Super Saiyan");
   assert.equal(effectService.activeIndefiniteCount(), 0);
-  assert.equal(detection.activate("facial.happy-expression", "face:happy:1", .4, 4000).reason, "low-confidence");
-  assert.equal(detection.activate("facial.happy-expression", "face:happy:2", .95, 4100).triggered, true);
-  assert.equal(events.at(-1).effectId, "happy");
-  assert.equal(events.at(-1).durationMs, 3000);
+  assert.equal(detection.activate("gesture.arms-crossed", "arms:1", .95, 3100).triggered, true, "crossed-arms gesture also activates Super Saiyan");
+  assert.equal(events.at(-1).effectId, "super-saiyan");
+  assert.equal(events.at(-1).ruleId, "gesture.arms-crossed");
+  assert.equal(events.at(-1).durationMs, null);
+  assert.equal(detection.activate("gesture.stop-indefinite-effects", "victory:2", .95, 4300).triggered, true);
+  assert.equal(effectService.activeIndefiniteCount(), 0);
+  assert.equal(detection.activate("gesture.hand-over-mouth", "mouth:2", .98, 5700).triggered, true, "after stopping, another indefinite transformation can start");
+  assert.equal(effectService.activeIndefiniteCount(), 1);
+  assert.equal(detection.activate("gesture.hand-over-mouth", "mouth:low", .4, 9500).reason, "low-confidence");
+  assert.equal(effectRegistry.setEnabled("demon-transformation", false)?.enabled, false);
+  assert.equal(detection.activate("gesture.hand-over-mouth", "mouth:disabled", .98, 9600).reason, "effect-disabled", "disabled effects must be blocked by DetectionService");
+  assert.equal(effectRegistry.setEnabled("demon-transformation", true)?.enabled, true);
 
-  // Acoustic classifier synthetic signals: clap transient, sustained yell, rhythmic laugh.
-  const clapDetector = new AudioPatternDetector();
-  const firstClap = clapDetector.process(feature(1000, .08, .62, .42));
-  assert.deepEqual(firstClap.map(match => match.ruleId), ["voice.hand-clap"]);
-  assert.ok(firstClap[0].confidence >= .72);
-  assert.deepEqual(clapDetector.process(feature(1050, .08, .62, .42)), []);
-  assert.deepEqual(clapDetector.process(feature(2200, .08, .62, .42)).map(match => match.ruleId), ["voice.hand-clap"]);
-
+  // Acoustic classifier synthetic signals: sustained yell and exhale.
   const yellDetector = new AudioPatternDetector();
-  const yellResult = feedFrames(yellDetector, 3000, 23, 50, { rms: .1, peak: .18, zeroCrossingRate: .12 });
-  assert.equal(yellResult.filter(match => match.ruleId === "voice.super-saiyan-yell").length, 1);
-  assert.ok(yellResult.find(match => match.ruleId === "voice.super-saiyan-yell").confidence >= .68);
-  const continuedYell = feedFrames(yellDetector, 4150, 8, 50, { rms: .1, peak: .18, zeroCrossingRate: .12 });
-  assert.equal(continuedYell.some(match => match.ruleId === "voice.super-saiyan-yell"), false, "a held yell only triggers once");
-
-  // Evil Transformation requires six strong, voiced, similarly-shaped rhythmic laugh bursts.
-  const laughDetector = new AudioPatternDetector();
-  const laugh = [];
-  for (const start of [5000, 5220, 5440, 5660, 5880, 6100]) {
-    laugh.push(...feedFrames(laughDetector, start, 3, 40, { rms: .15, peak: .34, zeroCrossingRate: .11 }));
-    laugh.push(...laughDetector.process(feature(start + 120, .004, .01, .08)));
-    laugh.push(...laughDetector.process(feature(start + 160, .004, .01, .08)));
+  for (let t = 1000; t <= 1200; t += 40) {
+    assert.deepEqual(yellDetector.process(feature(t, .09, .22, .09)), [], "short bursts must not trigger sustained yell");
   }
-  assert.equal(laugh.filter(match => match.ruleId === "voice.evil-laugh").length, 1, "six high-energy rhythmic laugh bursts trigger once");
-  assert.ok(laugh.find(match => match.ruleId === "voice.evil-laugh").confidence >= .97);
-
-  // Ordinary speech syllables, short laughter-like bursts, and irregular shouts must not start the demon.
-  const ordinarySpeechDetector = new AudioPatternDetector();
-  const ordinarySpeech = [];
-  for (const start of [8000, 8240, 8480, 8720, 8960, 9200]) {
-    ordinarySpeech.push(...feedFrames(ordinarySpeechDetector, start, 3, 40, { rms: .085, peak: .19, zeroCrossingRate: .12 }));
-    ordinarySpeech.push(...ordinarySpeechDetector.process(feature(start + 120, .004, .01, .08)));
-    ordinarySpeech.push(...ordinarySpeechDetector.process(feature(start + 160, .004, .01, .08)));
+  let yellMatches = [];
+  for (let t = 2000; t <= 2800; t += 40) {
+    yellMatches.push(...yellDetector.process(feature(t, .09, .22, .09)));
   }
-  assert.equal(ordinarySpeech.some(match => match.ruleId === "voice.evil-laugh"), false, "normal-volume speech is below the evil-laugh energy threshold");
+  assert.deepEqual(yellMatches.map(match => match.ruleId), ["voice.sustained-yell"]);
 
-  const shortLaughDetector = new AudioPatternDetector();
-  const shortLaugh = [];
-  for (const start of [10000, 10240, 10480, 10720]) {
-    shortLaugh.push(...feedFrames(shortLaughDetector, start, 3, 40, { rms: .15, peak: .34, zeroCrossingRate: .11 }));
-    shortLaugh.push(...shortLaughDetector.process(feature(start + 120, .004, .01, .08)));
-    shortLaugh.push(...shortLaughDetector.process(feature(start + 160, .004, .01, .08)));
+  const exhaleDetector = new AudioPatternDetector();
+  let exhaleDetected = false;
+  for (let t = 1000; t <= 1280; t += 40) {
+    if (exhaleDetector.detectExhale(feature(t, .04, .11, .34))) exhaleDetected = true;
   }
-  assert.equal(shortLaugh.some(match => match.ruleId === "voice.evil-laugh"), false, "fewer than six bursts do not trigger the demon");
+  assert.equal(exhaleDetected, true, "sustained unvoiced breath energy triggers exhale detection");
 
-  const irregularLaughDetector = new AudioPatternDetector();
-  const irregularLaugh = [];
-  for (const start of [12000, 12200, 12520, 12720, 13080, 13280]) {
-    irregularLaugh.push(...feedFrames(irregularLaughDetector, start, 3, 40, { rms: .15, peak: .34, zeroCrossingRate: .11 }));
-    irregularLaugh.push(...irregularLaughDetector.process(feature(start + 120, .004, .01, .08)));
-    irregularLaugh.push(...irregularLaughDetector.process(feature(start + 160, .004, .01, .08)));
-  }
-  assert.equal(irregularLaugh.some(match => match.ruleId === "voice.evil-laugh"), false, "irregular loud vocal bursts do not trigger the demon");
-
-  // Facial classification uses combined blendshapes; one feature alone is insufficient.
+  // Facial classifier remains intact and returns null while facial rules are inactive.
   const blendshapes = values => Object.entries(values).map(([categoryName, score]) => ({ categoryName, score }));
-  assert.equal(classifyFacialExpression(blendshapes({ mouthSmileLeft: .9, mouthSmileRight: .9 })) , null);
-  assert.equal(classifyFacialExpression(blendshapes({ mouthFrownLeft: .8, mouthFrownRight: .8 })) , null);
-  assert.equal(classifyFacialExpression(blendshapes({ mouthSmileLeft: .85, mouthSmileRight: .84, cheekSquintLeft: .52, cheekSquintRight: .5, eyeSquintLeft: .35, eyeSquintRight: .33 })).expression, "happy");
-  assert.equal(classifyFacialExpression(blendshapes({ mouthSmileLeft: .85, mouthSmileRight: .84, cheekSquintLeft: .52, cheekSquintRight: .5 })).expression, "happy",
-    "a broad bilateral smile with raised cheeks is enough for Happy");
-  const minimumHappy = classifyFacialExpression(blendshapes({
-    mouthSmileLeft: .70, mouthSmileRight: .70, cheekSquintLeft: .24, cheekSquintRight: .24
-  }));
-  assert.equal(minimumHappy?.expression, "happy", "the configured minimum bilateral smile should be accepted");
-  assert.ok(minimumHappy.confidence >= .72, "a qualifying smile must pass the configured confidence gate");
-  assert.equal(classifyFacialExpression(blendshapes({
-    mouthSmileLeft: .95, mouthSmileRight: .3, cheekSquintLeft: .5, cheekSquintRight: .5
-  })), null, "a one-sided mouth movement must not count as a bilateral smile");
-  assert.equal(classifyFacialExpression(blendshapes({ mouthFrownLeft: .75, mouthFrownRight: .78, browInnerUp: .62, mouthPressLeft: .25, mouthPressRight: .23 })).expression, "sad");
-  const minimumSad = classifyFacialExpression(blendshapes({
-    mouthFrownLeft: .40, mouthFrownRight: .40, browInnerUp: .22, mouthPressLeft: .16, mouthPressRight: .16
-  }));
-  assert.equal(minimumSad?.expression, "sad", "the configured minimum combined sad expression should be accepted");
-  assert.ok(minimumSad.confidence >= .72, "a qualifying sad expression must pass the configured confidence gate");
-  assert.equal(classifyFacialExpression(blendshapes({ mouthFrownLeft: .8, mouthFrownRight: .12, browInnerUp: .7, mouthPressLeft: .3, mouthPressRight: .3 })), null,
-    "a one-sided frown must not count as a bilateral sad expression");
-  assert.equal(classifyFacialExpression(blendshapes({ mouthFrownLeft: .75, mouthFrownRight: .78, browInnerUp: .62 })), null,
-    "Sad requires lip or brow tension in addition to the frown and raised inner brows");
+  assert.equal(classifyFacialExpression(blendshapes({ mouthSmileLeft: .85, mouthSmileRight: .84, cheekSquintLeft: .52, cheekSquintRight: .5 })), null);
 
   // Face anchors include a stable mouth center/width used by the animated smile.
   const landmarks = Array.from({ length: 478 }, () => ({ x: .5, y: .5, z: 0 }));
@@ -202,20 +149,34 @@ async function run() {
   const facePose = findDemonFacePose(landmarks, true);
   assert.ok(facePose && facePose.mouth.width > .1, "face pose exposes mouth anchor for large smile overlay");
 
-  // Gesture classifier identifies thumbs-up and a camera-facing victory sign.
+  // Gesture classifier identifies thumbs-up, victory-sign, 5-fingers, and arms-crossed.
   assert.equal(classifyHandGesture(makeThumbsUp())?.gesture, "thumbs-up");
+  const thumbsDown = makeHand();
+  setPoint(thumbsDown, 0, .5, .3);
+  setPoint(thumbsDown, 2, .39, .53); setPoint(thumbsDown, 3, .35, .66); setPoint(thumbsDown, 4, .34, .9);
+  for (const [mcp, pip, tip, x] of [[5,6,8,.42],[9,10,12,.5],[13,14,16,.59],[17,18,20,.67]]) {
+    setPoint(thumbsDown, mcp, x, .56); setPoint(thumbsDown, pip, x, .5); setPoint(thumbsDown, tip, x, .44);
+  }
+  assert.equal(classifyHandGesture(thumbsDown)?.gesture, "thumbs-down");
   assert.equal(classifyHandGesture(makeVictorySign())?.gesture, "victory-sign");
+  const mouthHand = makeHand();
+  setPoint(mouthHand, 9, .5, .62);
+  assert.equal(classifyHandOverMouth([mouthHand], { x: .5, y: .62, width: .12 }, true)?.gesture, "hand-over-mouth");
+  const leftHand = makeHand(); setPoint(leftHand, 0, .35, .6);
+  const rightHand = makeHand(); setPoint(rightHand, 0, .65, .6);
+  assert.equal(classifyTwoHandCrossed([leftHand, rightHand], [[{ categoryName: "Left", score: .95 }], [{ categoryName: "Right", score: .95 }]])?.gesture, "arms-crossed");
 
-  // Stop gesture must stop only voice-indefinite effects, leaving any unrelated indefinite effect untouched.
+  // Victory Sign stops all indefinite transformations (Evil Transformation and Super Saiyan).
   const isolatedBus = new EventBus();
   const isolatedEvents = [];
   isolatedBus.subscribe(event => isolatedEvents.push(event));
   const isolatedEffects = new EffectService(effectRegistry, isolatedBus);
-  isolatedEffects.trigger("demon-transformation", null);
-  isolatedEffects.trigger("super-saiyan", null);
-  // Both are in the configured Voice → Plays indefinitely category and are stopped by the gesture.
   const isolatedDetection = new DetectionService(registry, isolatedEffects);
-  isolatedDetection.activate("gesture.stop-indefinite-effects", "victory:isolated", .95, 9000);
+  isolatedEffects.trigger("demon-transformation", null);
+  isolatedDetection.activate("gesture.stop-indefinite-effects", "victory:isolated:1", .95, 9000);
+  assert.equal(isolatedEffects.activeIndefiniteCount(), 0);
+  isolatedEffects.trigger("super-saiyan", null);
+  isolatedDetection.activate("gesture.stop-indefinite-effects", "victory:isolated:2", .95, 11000);
   assert.equal(isolatedEffects.activeIndefiniteCount(), 0);
   assert.equal(isolatedEvents.filter(event => event.type === "effect.stopped").length, 2);
 

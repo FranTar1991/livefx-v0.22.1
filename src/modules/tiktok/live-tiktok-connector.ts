@@ -123,6 +123,7 @@ export class LiveTikTokConnector implements TikTokConnector {
           type: "comment.received",
           username: user.username,
           comment,
+          avatarUrl: user.avatarUrl,
           at: Date.now()
         });
       });

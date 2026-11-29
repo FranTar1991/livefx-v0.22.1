@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { CameraDeviceInfo, DetectionRuleId, DetectionSettings, DetectionRuleSummary, EffectId, LiveEvent, SpeechSettings, SpeechVoiceInfo, MicrophoneDetectionState, AudioDetectionRecognized } from "../shared/contracts";
+import type { CameraDeviceInfo, DetectionRuleId, DetectionSettings, DetectionRuleSummary, EffectDefinition, EffectId, GenkidamaSettings, GenkidamaState, LiveEvent, SaiyanHairCalibration, SpeechSettings, SpeechVoiceInfo, MicrophoneDetectionState, AudioDetectionRecognized } from "../shared/contracts";
 
 const api = {
   startSession: () => ipcRenderer.invoke("session:start"),
@@ -10,6 +10,12 @@ const api = {
   disconnectTikTok: () => ipcRenderer.invoke("tiktok:disconnect"),
   getTikTokStatus: () => ipcRenderer.invoke("tiktok:status"),
   listEffects: () => ipcRenderer.invoke("effects:list"),
+  setEffectEnabled: (id: EffectId, enabled: boolean) => ipcRenderer.invoke("effects:set-enabled", id, enabled),
+  onEffectsChanged: (callback: (effects: EffectDefinition[]) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, effects: EffectDefinition[]) => callback(effects);
+    ipcRenderer.on("effects:changed", listener);
+    return () => ipcRenderer.removeListener("effects:changed", listener);
+  },
   triggerEffect: (id: EffectId) => ipcRenderer.invoke("effects:trigger", id),
   notifyHeartGesture: () => ipcRenderer.invoke("gesture:heart-detected"),
   notifyDetection: (ruleId: DetectionRuleId, confidence: number, sourceEventId: string) => ipcRenderer.invoke("detection:notify", ruleId, confidence, sourceEventId),
@@ -54,6 +60,35 @@ const api = {
     ipcRenderer.on("speech:status-changed", listener);
     return () => ipcRenderer.removeListener("speech:status-changed", listener);
   },
+  getHairCalibration: () => ipcRenderer.invoke("hair:calibration:get"),
+  setHairCalibration: (calibration: SaiyanHairCalibration) => ipcRenderer.invoke("hair:calibration:set", calibration),
+  onHairCalibrationChanged: (callback: (calibration: SaiyanHairCalibration) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, calibration: SaiyanHairCalibration) => callback(calibration);
+    ipcRenderer.on("hair:calibration-changed", listener);
+    return () => ipcRenderer.removeListener("hair:calibration-changed", listener);
+  },
+  getGenkidamaSettings: () => ipcRenderer.invoke("genkidama:settings:get"),
+  setGenkidamaSettings: (settings: GenkidamaSettings) => ipcRenderer.invoke("genkidama:settings:set", settings),
+  chooseGenkidamaVideo: () => ipcRenderer.invoke("genkidama:video:choose"),
+  onGenkidamaSettingsChanged: (callback: (settings: GenkidamaSettings) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, settings: GenkidamaSettings) => callback(settings);
+    ipcRenderer.on("genkidama:settings-changed", listener);
+    return () => ipcRenderer.removeListener("genkidama:settings-changed", listener);
+  },
+  publishGenkidamaState: (state: GenkidamaState) => ipcRenderer.invoke("genkidama:state:publish", state),
+  onGenkidamaStateChanged: (callback: (state: GenkidamaState) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, state: GenkidamaState) => callback(state);
+    ipcRenderer.on("genkidama:state-changed", listener);
+    return () => ipcRenderer.removeListener("genkidama:state-changed", listener);
+  },
+  setSaiyanAudioSuppressed: (suppressed: boolean) => ipcRenderer.invoke("saiyan:audio:suppressed", suppressed),
+  onSaiyanAudioSuppressed: (callback: (suppressed: boolean) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, suppressed: boolean) => callback(suppressed);
+    ipcRenderer.on("saiyan:audio-suppressed", listener);
+    return () => ipcRenderer.removeListener("saiyan:audio-suppressed", listener);
+  },
+  publishEyesClosed: (closed: boolean) => ipcRenderer.invoke("facial:eyes-closed", closed),
+  resetBackground: () => ipcRenderer.invoke("background:reset"),
   testSpeech: () => ipcRenderer.invoke("speech:test"),
   synthesizeSpeech: (text: string, voiceURI: string | null, rate: number) => ipcRenderer.invoke("speech:synthesize", text, voiceURI, rate),
   startMicrophoneDetection: () => ipcRenderer.invoke("microphone-detection:start"),

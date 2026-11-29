@@ -77,7 +77,7 @@
 /* v0.14 animated inferno: the canvas replaces the camera background after
    local selfie segmentation is ready; the face overlay remains independent. */
 .hell-scene-canvas{position:absolute;inset:0;z-index:2;display:block;width:100%;height:100%;pointer-events:none;background:#080206;opacity:0;transition:opacity .25s ease}.hell-scene-canvas.ready{opacity:1}
-.camera-layer-hidden{visibility:hidden!important;opacity:0!important}
+.camera-layer-hidden{opacity:0!important}
 .hell-scene-status{position:absolute;top:72px;right:14px;z-index:9;max-width:min(270px,55vw);padding:7px 10px;border:1px solid #843021;border-radius:20px;background:rgba(28,4,7,.88);color:#ffcfb1;font:9px 'DM Mono',monospace;letter-spacing:.55px;text-align:right;box-shadow:0 0 18px #f30a}
 .hell-scene-status.ready{border-color:#b94b22;color:#ffd6a0;background:rgba(43,8,5,.9)}
 .hell-scene-status.error{border-color:#8c3840;color:#ffb7ba;background:rgba(41,5,12,.92)}
@@ -135,10 +135,25 @@
   max-width: none; border: 0; border-radius: 0; background: #08090d;
 }
 .output-screen.portrait-output .camera-placeholder p { max-width: 280px; }
-.output-screen.portrait-output .viewer-stack { z-index: 12; }
+.output-screen.portrait-output .viewer-stack { top: 14%; right: 12px; left: auto; transform: none; align-items: flex-end; z-index: 18; }
 .output-screen.portrait-output .hand-heart { z-index: 14; }
 .output-screen.portrait-output .effect-overlay { z-index: 15; }
 .output-screen.portrait-output .demon-face-overlay { z-index: 16; }
+.output-screen.portrait-output .saiyan-aura-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 14; pointer-events: none; }
+.output-screen.portrait-output .genkidama-layer { position: absolute; inset: 0; z-index: 20; pointer-events: none; }
+.output-screen.portrait-output .genkidama-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.output-screen.portrait-output .genkidama-hud { position: absolute; left: 50%; top: 24%; bottom: auto; transform: translateX(-50%); width: 82%; max-width: 340px; padding: 10px 14px; border-radius: 14px; background: rgba(4, 15, 38, 0.8); border: 1px solid rgba(56, 189, 248, 0.55); box-shadow: 0 4px 18px rgba(14, 165, 233, 0.3); text-align: center; }
+.output-screen.portrait-output .genkidama-hud.ready { border-color: rgba(250, 204, 21, 0.9); box-shadow: 0 0 20px rgba(56, 189, 248, 0.65); }
+.output-screen.portrait-output .genkidama-hud-label { font-size: 14px; font-weight: 800; letter-spacing: 0.8px; color: #e0f2fe; margin-bottom: 7px; }
+.output-screen.portrait-output .genkidama-progress-track { height: 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.output-screen.portrait-output .genkidama-progress-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #2563eb, #38bdf8, #ffffff); transition: width 180ms ease-out; }
+.output-screen.portrait-output .genkidama-attack-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 25; background: #000; }
+.output-screen.portrait-output .genkidama-comments { position: absolute; left: 12px; bottom: 52px; width: 74%; max-width: 300px; display: flex; flex-direction: column; gap: 6px; z-index: 21; pointer-events: none; }
+.output-screen.portrait-output .genkidama-comment-card { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: 12px; background: rgba(4, 15, 38, 0.78); border: 1px solid rgba(56, 189, 248, 0.45); color: #f0f9ff; font-size: 12px; line-height: 1.3; backdrop-filter: blur(4px); }
+.output-screen.portrait-output .genkidama-comment-card .avatar { width: 22px; height: 22px; flex-shrink: 0; font-size: 11px; }
+.output-screen.portrait-output .genkidama-comment-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.output-screen.portrait-output .genkidama-comment-body strong { font-size: 11px; color: #7dd3fc; }
+.output-screen.portrait-output .genkidama-comment-body span { word-break: break-word; }
 .output-screen.portrait-output .hell-scene-canvas { z-index: 2; }
 
 
@@ -148,9 +163,14 @@
 
 /* Detection-system effect visuals. Each visual is an independent overlay layer. */
 .effect-super-saiyan{background:radial-gradient(ellipse at 50% 62%,#fff8a044 0%,#ffbf0033 34%,transparent 72%)}
-.effect-super-saiyan .effect-overlay-title{color:#fff6a6;text-shadow:0 0 10px #fff,0 0 24px #ffb000,0 5px 18px #421700;letter-spacing:2px}
+.effect-super-saiyan .effect-overlay-title{position:absolute;bottom:5%;left:0;right:0;margin:auto;color:#fff6a6;text-shadow:0 0 10px #fff,0 0 24px #ffb000,0 5px 18px #421700;letter-spacing:2px}
 .effect-super-saiyan .effect-particles span{color:#ffe66d;text-shadow:0 0 12px #ff8c00}
 .super-saiyan-aura{position:absolute;inset:8% 12%;border-radius:50%;background:linear-gradient(0deg,transparent,#ffd84a22,transparent);filter:blur(18px);animation:sa-aura 1s ease-in-out infinite alternate;pointer-events:none}
+.saiyan-face-overlay{position:absolute;inset:0;z-index:16;pointer-events:none;overflow:hidden}
+.saiyan-hair{position:absolute;transform:translate(-50%,-70%);pointer-events:none;filter:drop-shadow(0 2px 8px rgba(255,215,0,0.36))}
+.saiyan-eye-filter-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;mix-blend-mode:color}
+.saiyan-eyebrow{position:absolute;filter:blur(2px);opacity:0.68;pointer-events:none}
+@keyframes saiyan-hair-pulse{from{filter:drop-shadow(0 0 12px rgba(255,215,0,0.85))}to{filter:drop-shadow(0 0 26px rgba(255,245,157,1)) drop-shadow(0 0 44px rgba(255,179,0,0.9))}}
 @keyframes sa-aura{from{transform:scale(.88);opacity:.45}to{transform:scale(1.1);opacity:1}}
 .effect-sad{background:linear-gradient(180deg,#10223b44,#152a4777);}
 .effect-sad .effect-overlay-title{color:#d9ecff;text-shadow:0 0 14px #64b4ff,0 5px 18px #000}
@@ -161,6 +181,9 @@
 .effect-thumbs-up{background:radial-gradient(ellipse at center,#63ecb044,transparent 68%)}
 .effect-thumbs-up .effect-overlay-title{color:#dcfff0;text-shadow:0 0 16px #3be89a,0 5px 18px #000}
 .effect-thumbs-up .effect-particles span{color:#9effd0}
+.effect-thumbs-down{background:radial-gradient(ellipse at center,#ef444444,transparent 68%)}
+.effect-thumbs-down .effect-overlay-title{color:#fee2e2;text-shadow:0 0 16px #ef4444,0 5px 18px #000}
+.effect-thumbs-down .effect-particles span{color:#fca5a5}
 
 
 /* v0.21 detection method/subcategory cards. */
@@ -212,3 +235,9 @@
 .studio-col .effect-button { min-height:84px; padding:11px; }
 @media(max-width:1050px){ .studio-grid{ grid-template-columns:1fr; } }
 @media(max-width:720px){ .camera-controls-row,.detection-three-col,.sim-actions,.studio-col .effect-grid{ grid-template-columns:1fr; } }
+.hair-calibration{margin-top:14px;padding:12px;border:1px solid #293548;border-radius:10px;background:#0e131d}
+.hair-calibration-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.hair-calibration-head strong{display:block;font-size:12px;color:#e9eef7}
+.hair-calibration-head small{display:block;font-size:10px;color:#8994a7;margin-top:2px}
+.hair-calibration-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px}
+@media(max-width:900px){.hair-calibration-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

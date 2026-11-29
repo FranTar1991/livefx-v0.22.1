@@ -102,6 +102,12 @@ export class CommentSpeechService {
     this.speakNext();
   }
 
+  speakSystemPrompt(text: string): void {
+    if (this.disposed || !text.trim()) return;
+    this.stopPlayback();
+    void this.speakText(text, false);
+  }
+
   stopPlayback(): void {
     this.playbackToken += 1;
     this.queue.length = 0;

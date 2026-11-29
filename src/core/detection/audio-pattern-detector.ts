@@ -28,6 +28,9 @@ export class AudioPatternDetector {
   private laughLastActiveAt = 0;
   private laughPulses: LaughPulse[] = [];
   private laughLatched = false;
+  private exhaleStartedAt: number | null = null;
+  private exhaleLastActiveAt = 0;
+  private exhaleLatched = false;
 
   constructor() {
     for (const rule of getDetectionRulesFor("voice")) {
@@ -60,17 +63,17 @@ export class AudioPatternDetector {
 
     // Super Saiyan requires a nearly continuous held yell. Short laugh syllables
     // are separated by silence and therefore re-arm instead of accumulating.
-    const yellEnergy = voicedEnergy && frame.rms >= Math.max(0.055, this.noiseFloor * 5.2) && crestFactor < 5.8;
+    const yellEnergy = voicedEnergy && frame.rms >= Math.max(0.036, this.noiseFloor * 4.2) && crestFactor < 5.8;
     if (yellEnergy) {
-      if (this.yellLastActiveAt === 0 || frame.at - this.yellLastActiveAt > 110) this.yellStartedAt = frame.at;
+      if (this.yellLastActiveAt === 0 || frame.at - this.yellLastActiveAt > 130) this.yellStartedAt = frame.at;
       this.yellLastActiveAt = frame.at;
       const yellRuleId = this.ruleIds.get("sustained-yell");
-      if (yellRuleId && !this.yellLatched && this.yellStartedAt !== null && frame.at - this.yellStartedAt >= 900) {
-        const confidence = Math.min(0.97, 0.72 + Math.min(0.22, (frame.rms - 0.055) * 1.5));
+      if (yellRuleId && !this.yellLatched && this.yellStartedAt !== null && frame.at - this.yellStartedAt >= 650) {
+        const confidence = Math.min(0.97, 0.72 + Math.min(0.22, (frame.rms - 0.036) * 1.5));
         detected.push({ ruleId: yellRuleId, confidence });
         this.yellLatched = true;
       }
-    } else if (this.yellLastActiveAt > 0 && frame.at - this.yellLastActiveAt > 110) {
+    } else if (this.yellLastActiveAt > 0 && frame.at - this.yellLastActiveAt > 130) {
       this.yellStartedAt = null;
       this.yellLastActiveAt = 0;
       this.yellLatched = false;
@@ -117,6 +120,31 @@ export class AudioPatternDetector {
     return detected;
   }
 
+  /** Detects an intentional noticeable exhalation of air (sustained broadband breath energy). */
+  detectExhale(frame: AudioInputFeatures): boolean {
+    if (![frame.at, frame.rms, frame.peak, frame.zeroCrossingRate].every(Number.isFinite)) return false;
+    const crestFactor = frame.peak / Math.max(frame.rms, 0.001);
+    const breathEnergy =
+      frame.rms >= Math.max(0.018, this.noiseFloor * 2.8) &&
+      frame.zeroCrossingRate >= 0.24 &&
+      crestFactor < 4.8;
+    if (breathEnergy) {
+      if (this.exhaleLastActiveAt === 0 || frame.at - this.exhaleLastActiveAt > 90) {
+        this.exhaleStartedAt = frame.at;
+      }
+      this.exhaleLastActiveAt = frame.at;
+      if (!this.exhaleLatched && this.exhaleStartedAt !== null && frame.at - this.exhaleStartedAt >= 200) {
+        this.exhaleLatched = true;
+        return true;
+      }
+    } else if (this.exhaleLastActiveAt > 0 && frame.at - this.exhaleLastActiveAt > 150) {
+      this.exhaleStartedAt = null;
+      this.exhaleLastActiveAt = 0;
+      this.exhaleLatched = false;
+    }
+    return false;
+  }
+
   reset(): void {
     this.noiseFloor = 0.006;
     this.lastFrameAt = 0;
@@ -154,5 +182,8 @@ export class AudioPatternDetector {
     this.laughLastActiveAt = 0;
     this.laughPulses = [];
     this.laughLatched = false;
+    this.exhaleStartedAt = null;
+    this.exhaleLastActiveAt = 0;
+    this.exhaleLatched = false;
   }
 }

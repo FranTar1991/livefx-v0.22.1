@@ -18,6 +18,20 @@ export interface DemonFacePose {
   mouth: DemonFeaturePoint;
   /** Crown/above-forehead anchor for pinning a joining viewer's avatar & name. */
   headTop: DemonFeaturePoint;
+  /** True hairline anchor from forehead (10) and temple-to-temple width (127..356). */
+  hairAnchor: DemonFeaturePoint;
+  /** Eyebrow anchors for golden Super Saiyan brow tinting. */
+  leftBrow: DemonFeaturePoint;
+  rightBrow: DemonFeaturePoint;
+  /** Approximate 3D head orientation in radians for 3D overlays. */
+  rotation: { pitch: number; yaw: number; roll: number };
+  /** Exact eyelid contour polygons & iris radii for TikTok-style iris color filtering. */
+  eyeContours?: {
+    left: Array<{ x: number; y: number }>;
+    right: Array<{ x: number; y: number }>;
+    leftIrisRadius: number;
+    rightIrisRadius: number;
+  };
 }
 
 export type DemonTrackingStatus = "loading" | "ready" | "error";
@@ -76,15 +90,53 @@ export function findDemonFacePose(landmarks: Landmark[], mirrorOutput = true): D
   const rightHorn: Landmark = { x: faceCenterX + hornOffset, y: hornY };
   const headTop: Landmark = { x: faceCenterX, y: Math.max(0.02, forehead.y - faceWidth * 0.44) };
   const headTopWidth = faceWidth * 0.62;
+  const hairAnchor: Landmark = { x: faceCenterX, y: Math.max(0.01, forehead.y - faceWidth * 0.05) };
+  const leftBrowCenter = midpoint(landmarks[105], landmarks[66] ?? landmarks[105]);
+  const rightBrowCenter = midpoint(landmarks[334], landmarks[296] ?? landmarks[334]);
+  const leftBrowWidth = distance(landmarks[46] ?? landmarks[70], landmarks[107] ?? landmarks[55]) * 1.15;
+  const rightBrowWidth = distance(landmarks[276] ?? landmarks[300], landmarks[336] ?? landmarks[285]) * 1.15;
+
+  const LEFT_EYE_CONTOUR = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7];
+  const RIGHT_EYE_CONTOUR = [362, 398, 384, 385, 386, 387, 388, 466, 263, 249, 390, 373, 374, 380, 381, 382];
+  const mapContour = (indices: number[]) =>
+    indices.map(idx => {
+      const p = landmarks[idx];
+      return { x: mirrorOutput ? 1 - p.x : p.x, y: p.y };
+    });
+  const leftIrisRadius = landmarks.length > 472 ? distance(eyeLeftCenter, landmarks[469]) : eyeLeftWidth * 0.19;
+  const rightIrisRadius = landmarks.length > 477 ? distance(eyeRightCenter, landmarks[474]) : eyeRightWidth * 0.19;
+
+  const noseTip = landmarks[1] ?? mouthCenter;
+  const chin = landmarks[152] ?? mouthCenter;
+  const eyeMidY = (eyeLeftCenter.y + eyeRightCenter.y) / 2;
+  const faceHeight = Math.max(0.04, chin.y - forehead.y);
+  const rawYaw = Math.max(-0.9, Math.min(0.9, ((noseTip.x - faceCenterX) / Math.max(0.04, faceWidth * 0.5)) * 0.85));
+  const yaw = mirrorOutput ? -rawYaw : rawYaw;
+  const pitch = Math.max(-0.6, Math.min(0.6, ((noseTip.y - eyeMidY) / faceHeight - 0.28) * 1.4));
+  const outLeftEye = outputPoint(eyeLeftCenter, eyeLeftWidth, mirrorOutput);
+  const outRightEye = outputPoint(eyeRightCenter, eyeRightWidth, mirrorOutput);
+  const screenLeftEye = outLeftEye.x <= outRightEye.x ? outLeftEye : outRightEye;
+  const screenRightEye = outLeftEye.x <= outRightEye.x ? outRightEye : outLeftEye;
+  const roll = Math.atan2(screenRightEye.y - screenLeftEye.y, Math.max(0.001, screenRightEye.x - screenLeftEye.x));
 
   if (!Number.isFinite(faceWidth) || faceWidth < 0.04) return null;
   return {
-    leftEye: outputPoint(eyeLeftCenter, eyeLeftWidth, mirrorOutput),
-    rightEye: outputPoint(eyeRightCenter, eyeRightWidth, mirrorOutput),
+    leftEye: outLeftEye,
+    rightEye: outRightEye,
     leftHorn: outputPoint(leftHorn, hornWidth, mirrorOutput),
     rightHorn: outputPoint(rightHorn, hornWidth, mirrorOutput),
     mouth: outputPoint(mouthCenter, mouthWidth, mirrorOutput),
-    headTop: outputPoint(headTop, headTopWidth, mirrorOutput)
+    headTop: outputPoint(headTop, headTopWidth, mirrorOutput),
+    hairAnchor: outputPoint(hairAnchor, faceWidth, mirrorOutput),
+    leftBrow: outputPoint(leftBrowCenter, leftBrowWidth, mirrorOutput),
+    rightBrow: outputPoint(rightBrowCenter, rightBrowWidth, mirrorOutput),
+    rotation: { pitch, yaw, roll },
+    eyeContours: {
+      left: mapContour(LEFT_EYE_CONTOUR),
+      right: mapContour(RIGHT_EYE_CONTOUR),
+      leftIrisRadius,
+      rightIrisRadius
+    }
   };
 }
 
@@ -147,7 +199,8 @@ export async function startDemonFaceTracking(
   onPose: (pose: DemonFacePose | null) => void,
   onStatus: (status: DemonTrackingStatus, message?: string) => void,
   mirrorOutput = true,
-  onExpression?: (expression: FacialExpression, confidence: number) => void
+  onExpression?: (expression: FacialExpression, confidence: number) => void,
+  onEyesClosedChanged?: (closed: boolean) => void
 ): Promise<() => void> {
   let disposed = false;
   let frameHandle = 0;
@@ -156,6 +209,9 @@ export async function startDemonFaceTracking(
   let lastInferenceAt = 0;
   let lastFaceAt = 0;
   let smoothed: DemonFacePose | null = null;
+  let eyesClosedFrames = 0;
+  let eyesOpenFrames = 0;
+  let eyesClosedReported = false;
 
   onStatus("loading", "Loading the on-device face effects model…");
   try {
@@ -213,10 +269,38 @@ export async function startDemonFaceTracking(
               leftHorn: blend(smoothed.leftHorn, detected.leftHorn),
               rightHorn: blend(smoothed.rightHorn, detected.rightHorn),
               mouth: blend(smoothed.mouth, detected.mouth),
-              headTop: blend(smoothed.headTop, detected.headTop)
+              headTop: blend(smoothed.headTop, detected.headTop),
+              hairAnchor: blend(smoothed.hairAnchor, detected.hairAnchor),
+              leftBrow: blend(smoothed.leftBrow, detected.leftBrow),
+              rightBrow: blend(smoothed.rightBrow, detected.rightBrow),
+              rotation: {
+                pitch: smoothed.rotation.pitch * 0.58 + detected.rotation.pitch * 0.42,
+                yaw: smoothed.rotation.yaw * 0.58 + detected.rotation.yaw * 0.42,
+                roll: smoothed.rotation.roll * 0.58 + detected.rotation.roll * 0.42
+              },
+              eyeContours: detected.eyeContours
             } : detected;
             onPose(smoothed);
             const categories = result.faceBlendshapes?.[0]?.categories ?? [];
+            if (onEyesClosedChanged && categories.length > 0) {
+              const blinkLeft = categories.find(c => c.categoryName === "eyeBlinkLeft")?.score ?? 0;
+              const blinkRight = categories.find(c => c.categoryName === "eyeBlinkRight")?.score ?? 0;
+              if (blinkLeft >= 0.52 && blinkRight >= 0.52) {
+                eyesClosedFrames += 1;
+                eyesOpenFrames = 0;
+                if (!eyesClosedReported && eyesClosedFrames >= 3) {
+                  eyesClosedReported = true;
+                  onEyesClosedChanged(true);
+                }
+              } else {
+                eyesClosedFrames = 0;
+                eyesOpenFrames += 1;
+                if (eyesClosedReported && eyesOpenFrames >= 3) {
+                  eyesClosedReported = false;
+                  onEyesClosedChanged(false);
+                }
+              }
+            }
             const expression = classifyFacialExpression(categories);
             for (const [name, state] of expressionState) {
               const rule = expressionRules.get(name);
@@ -236,6 +320,11 @@ export async function startDemonFaceTracking(
           } else if (now - lastFaceAt > 180) {
             smoothed = null;
             onPose(null);
+            if (eyesClosedReported) {
+              eyesClosedReported = false;
+              eyesClosedFrames = 0;
+              onEyesClosedChanged?.(false);
+            }
             // Losing the face must re-arm expression edges. Otherwise an
             // expression held before leaving frame could never trigger again.
             for (const state of expressionState.values()) {

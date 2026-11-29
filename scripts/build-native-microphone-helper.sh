@@ -33,7 +33,8 @@ if [[ ! -x "$EXECUTABLE" || "$SOURCE" -nt "$EXECUTABLE" || "$INFO_PLIST" -nt "$C
   echo "[INFO] macOS SDK: $MACOS_SDK"
   mkdir -p "$CONTENTS/MacOS"
   if ! "$SWIFT_COMPILER" -sdk "$MACOS_SDK" -O -swift-version 5 \
-    -framework Foundation -framework AVFoundation \
+    -module-cache-path /tmp/livefx-swift-module-cache \
+    -framework Foundation -framework AppKit -framework AVFoundation \
     -o "$EXECUTABLE" "$SOURCE"; then
     echo "[ERROR] Swift could not compile the native audio helper using the SDK above."
     echo "[DIAGNOSTIC] Swift version: $("$SWIFT_COMPILER" --version 2>&1 | head -n 1)"

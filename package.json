@@ -15,12 +15,14 @@
     "msedge-tts": "^2.0.4",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "three": "^0.174.0",
     "tiktok-live-connector": "^2.5.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.4",
     "@types/react": "^19.0.8",
     "@types/react-dom": "^19.0.3",
+    "@types/three": "^0.174.0",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^34.2.0",
     "electron-vite": "^3.0.0",
